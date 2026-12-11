@@ -22,12 +22,12 @@ Deschide apoi http://localhost:5173 și apasă **„Deschide înregistrarea demo
 |---|---|
 | `npm run dev` | server de dezvoltare (generează `public/demo.mcap`) |
 | `npm run build` | site static în `dist/` (typecheck + Vite) |
-| `npm test` | 49 de teste unitare, de integrare și de compatibilitate (Vitest) |
+| `npm test` | 147 de teste unitare, de integrare, de compatibilitate și cazul de referință GS-A (`eval/golden/synthetic-base/expected.json`); 8 sunt sărite fără înregistrarea reală (Vitest) |
 | `npm run conformance` | cele 416 fișiere oficiale de conformitate MCAP |
-| `npm run test:e2e` | 16 teste Playwright: fluxurile principale, fiecare export (PNG, WebM, CSV, Markdown, raport JSON, ZIP de bug-uri), modul telefon, interfața EN și audit de accesibilitate axe-core în ambele teme |
+| `npm run test:e2e` | 35 de teste Playwright: fluxurile principale, fiecare export (PNG, WebM, CSV, Markdown, raport JSON, ZIP de bug-uri), modul telefon, interfața EN și audit de accesibilitate axe-core în ambele teme |
 | `npm run test:all` | typecheck + unit + build + e2e |
 | `npm run inspect -- fișier.mcap [--schemas]` | inspectează o înregistrare reală: topicuri, tipuri, scheme, statistici, cauzalitate |
-| `npm run metrics -- fișier.mcap --out out/` | `metrics.json`, `report-derived.json`, `report-strict.json`; codul de ieșire e 1 dacă profilul derivat are eșecuri |
+| `npm run metrics -- fișier.mcap --out out/ [--junit junit.xml] [--gate derived\|derived-safety\|strict-safety\|none]` | artefacte versionate cu proveniență și `id` reproductibil: `metrics.json` (`lumen.metrics/v1`), `report-derived.json`, `report-strict.json` (`lumen.report/v1`), opțional JUnit; codul de ieșire e poarta de CI (vezi [docs/ci](docs/ci/README.md)) |
 | `npm run gen:synthetic -- out.mcap [--seconds 20] [--unindexed]` | generează înregistrarea sintetică |
 
 Cu Docker:

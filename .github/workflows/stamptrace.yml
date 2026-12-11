@@ -1,0 +1,37 @@
+# StampTrace: checks of the tool itself, plus the GS-A golden case (deterministic layer).
+# Component teams gate their own recordings with the recipe in replay-tool/docs/ci/README.md.
+name: stamptrace
+on:
+  push:
+    paths: ["replay-tool/**", ".github/workflows/stamptrace.yml"]
+  pull_request:
+    paths: ["replay-tool/**", ".github/workflows/stamptrace.yml"]
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: replay-tool
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: replay-tool/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run check:english
+      - name: Unit, integration and golden-case tests (GS-A answer key)
+        run: npx vitest run --reporter=default --reporter=junit --outputFile.junit=out/vitest-junit.xml
+      - name: Requirement report on the synthetic recording (informational; the recording has injected faults)
+        run: |
+          npx tsx scripts/gen-synthetic.ts out/synthetic.mcap --seconds 20
+          npx tsx scripts/metrics-cli.ts out/synthetic.mcap --out out/report --junit out/report/junit.xml --gate none
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stamptrace-reports
+          path: |
+            replay-tool/out/vitest-junit.xml
+            replay-tool/out/report/

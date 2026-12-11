@@ -173,6 +173,7 @@ export function inferCausality(topics: TopicData[]): { edges: CausalEdge[]; fovG
   for (const t of topics) {
     if (SENSOR_TYPES.has(t.type)) prior.set(t.topic, { role: "input", reason: `sensor message type (${t.type})` });
     else if (t.type === "tf2_msgs/TFMessage") prior.set(t.topic, { role: "input", reason: "coordinate transforms (infrastructure, not a component output)" });
+    else if (!t.hasHeader) prior.set(t.topic, { role: "unknown", reason: `no std_msgs/Header: nothing links it to an input frame (status, diagnostics or metadata); set the role manually if it is a component output` });
     else prior.set(t.topic, { role: "output", reason: `derived type (${t.type}), not a raw sensor type` });
   }
 

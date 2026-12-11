@@ -16,7 +16,9 @@
 # the recording, then copy the exported YAML back here.
 
 version: 1
-gap_factor: 2 # gap = interval > gap_factor × median period
+# Gaps in the inventory and timeline use one fixed rule: interval > 1.5 × the topic's median
+# interval on the same clock (src/core/stats.ts GAP_FACTOR). Requirement REQ-OUT-02 uses an
+# absolute limit in ms. Unknown keys, kinds or parameters make the file invalid.
 plausible_ranges:
   depthMin: 0.1 # m — closer than this is physically implausible for the cameras
   depthMax: 40 # m — beyond this, stereo/learned depth is not trustworthy outdoors

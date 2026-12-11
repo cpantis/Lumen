@@ -38,7 +38,6 @@ export interface RequirementDef {
 
 export interface ThresholdsConfig {
   version: number;
-  gap_factor: number;
   plausible_ranges: { depthMin: number; depthMax: number; accMax: number; gyroMax: number };
   assumptions: { walking_speed_mps: number; step_length_m: number };
   requirements: RequirementDef[];
@@ -80,10 +79,59 @@ export interface RequirementResult {
   violations: Violation[];
 }
 
+/**
+ * Check-kind catalogue: every requirement kind the evaluator implements, with the
+ * parameters each kind reads. A file that names an unknown kind, or a parameter that no
+ * rule reads, is rejected: a check that silently becomes N/A, or a setting that looks
+ * effective but is ignored, would make a report claim something it did not verify.
+ */
+export const CHECK_KINDS: Record<string, readonly string[]> = {
+  rate_min: ["min_hz", "window_s"],
+  gap_max: ["max_ms"],
+  latency: ["p95_ms", "max_ms"],
+  match_min: ["min_ratio"],
+  drop_max: ["max_ratio", "max_run"],
+  empty_max: ["max_ratio"],
+  invalid_max: ["max_ratio"],
+  nan_max: ["max_ratio"],
+  valid_min: ["min_ratio"],
+  out_of_range_max: ["max_ratio"],
+  duplicate_max: ["max_ratio", "max_run"],
+  stamp_monotonic: ["allow_duplicates"],
+  clock_offset_max: ["p95_ms"],
+  fov_sync: ["min_complete_ratio", "max_spread_ms"],
+};
+
+const TOP_KEYS = new Set(["version", "plausible_ranges", "assumptions", "requirements"]);
+const REQ_KEYS = new Set(["id", "title", "title_ro", "kind", "select", "safety", "verification", "rationale", "derived", "strict"]);
+const SELECT_KEYS = new Set(["role", "fov", "type", "topic"]);
+
+/** Parses and validates a thresholds file; throws with every problem found. */
 export function parseThresholds(text: string): ThresholdsConfig {
   const cfg = yaml.load(text) as ThresholdsConfig;
   if (!cfg || !Array.isArray(cfg.requirements)) throw new Error("Invalid thresholds file: the `requirements` list is missing.");
-  for (const r of cfg.requirements) r.select ??= {};
+  const errors: string[] = [];
+  for (const k of Object.keys(cfg)) if (!TOP_KEYS.has(k)) errors.push(`unknown top-level key \`${k}\` (no rule reads it)`);
+  const ids = new Set<string>();
+  for (const r of cfg.requirements) {
+    const where = r?.id ? `requirement ${r.id}` : "a requirement without id";
+    if (!r || typeof r !== "object") { errors.push("a requirement entry is not an object"); continue; }
+    if (!r.id) errors.push(`${where}: missing \`id\``);
+    else if (ids.has(r.id)) errors.push(`${where}: duplicate id`);
+    else ids.add(r.id);
+    for (const k of Object.keys(r)) if (!REQ_KEYS.has(k)) errors.push(`${where}: unknown key \`${k}\``);
+    r.select ??= {};
+    for (const k of Object.keys(r.select)) if (!SELECT_KEYS.has(k)) errors.push(`${where}: unknown selector \`${k}\``);
+    const params = CHECK_KINDS[r.kind];
+    if (!params) {
+      errors.push(`${where}: unknown kind \`${r.kind}\` (known: ${Object.keys(CHECK_KINDS).join(", ")})`);
+      continue;
+    }
+    for (const prof of ["derived", "strict"] as const) {
+      for (const k of Object.keys(r[prof] ?? {})) if (!params.includes(k)) errors.push(`${where}: parameter \`${prof}.${k}\` is not read by kind ${r.kind} (reads: ${params.join(", ")})`);
+    }
+  }
+  if (errors.length) throw new Error(`Invalid thresholds file:\n- ${errors.join("\n- ")}`);
   return cfg;
 }
 
@@ -111,6 +159,70 @@ export function selectTopics(a: Analysis, sel: Selector, roles: EffectiveRoles):
 
 const num = (v: unknown, d = 0) => (typeof v === "number" ? v : d);
 
+const IMAGE_TYPE = /(^|\/)(Image|CompressedImage)$/;
+
+/**
+ * Exact-stamp edges of the selected outputs, one per (output, source frame grid).
+ * Inputs that carry exactly the same set of stamps (e.g. an image and its CameraInfo)
+ * describe the same frames; counting each would report one skipped frame or one late
+ * output several times. The image input is kept (the data the component processes),
+ * otherwise the first by name.
+ */
+export function primaryEdges(a: Analysis, outputs: Set<string>): Analysis["edges"] {
+  const byOut = new Map<string, Analysis["edges"]>();
+  for (const e of a.edges) if (e.kind === "exact" && outputs.has(e.output)) byOut.set(e.output, [...(byOut.get(e.output) ?? []), e]);
+  const sig = new Map<string, string>();
+  const signature = (topic: string) => {
+    let v = sig.get(topic);
+    if (v === undefined) {
+      const t = a.topics.find((x) => x.topic === topic);
+      v = t ? Array.from(new Set(Array.from(t.stamp))).sort((x, y) => x - y).join(",") : topic;
+      sig.set(topic, v);
+    }
+    return v;
+  };
+  const typeOf = (topic: string) => a.topics.find((x) => x.topic === topic)?.type ?? "";
+  const out: Analysis["edges"] = [];
+  for (const edges of byOut.values()) {
+    const groups = new Map<string, Analysis["edges"]>();
+    for (const e of edges) groups.set(signature(e.input), [...(groups.get(signature(e.input)) ?? []), e]);
+    for (const g of groups.values()) out.push(g.sort((x, y) => Number(IMAGE_TYPE.test(typeOf(y.input))) - Number(IMAGE_TYPE.test(typeOf(x.input))) || x.input.localeCompare(y.input))[0]);
+  }
+  return out;
+}
+
+/** Key of the topic a per-topic verdict is about: "in → out" → out. */
+const verdictKey = (topic: string) => (topic.includes(" → ") ? topic.split(" → ").pop()! : topic);
+
+/**
+ * Enforces FAIL ⇔ violations. Violations located under a passing verdict are
+ * exceedances of a per-message bound that the verdict's statistic tolerates (e.g. a few
+ * messages above 2 × the p95 limit while the p95 passes): they are counted in the
+ * topic's note and removed from the violation list, so a consumer of the report never
+ * sees evidence of failure under a PASS. A failing verdict without any located violation
+ * gets one summary violation spanning the topic, so every FAIL has evidence.
+ */
+function enforceVerdictInvariant(a: Analysis, def: RequirementDef, perTopic: TopicVerdict[], violations: Violation[]): Violation[] {
+  const failing = new Set(perTopic.filter((t) => t.verdict === "FAIL").map((t) => verdictKey(t.topic)));
+  const kept = violations.filter((v) => failing.has(v.topic));
+  const dropped = new Map<string, number>();
+  for (const v of violations) if (!failing.has(v.topic)) dropped.set(v.topic, (dropped.get(v.topic) ?? 0) + 1);
+  for (const t of perTopic) {
+    const n = dropped.get(verdictKey(t.topic));
+    if (n && t.verdict !== "FAIL") t.note = `${t.note ? t.note + "; " : ""}${n} per-message exceedance(s) tolerated by the verdict statistic`;
+  }
+  for (const t of perTopic) {
+    if (t.verdict !== "FAIL") continue;
+    const key = verdictKey(t.topic);
+    if (kept.some((v) => v.topic === key)) continue;
+    const td = a.topics.find((x) => x.topic === key);
+    const s = td && td.count ? td.log[0] : 0;
+    const e = td && td.count ? td.log[td.count - 1] : a.durationNs;
+    kept.push({ requirement: def.id, topic: key, startNs: s, endNs: e, measured: t.measured, limit: t.limit, unit: t.unit, message: `per-topic verdict FAIL over the whole recording: ${+t.measured.toFixed(4)} ${t.unit} vs limit ${t.limit} ${t.unit}${t.note ? ` (${t.note})` : ""}` });
+  }
+  return kept;
+}
+
 /** Groups indices where `bad[i]` is true into time intervals of topic t. */
 function runs(t: TopicData, bad: (i: number) => boolean): Array<{ s: number; e: number; i0: number; i1: number }> {
   const out: Array<{ s: number; e: number; i0: number; i1: number }> = [];
@@ -124,7 +236,7 @@ function runs(t: TopicData, bad: (i: number) => boolean): Array<{ s: number; e: 
   return out;
 }
 
-function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | boolean>, roles: EffectiveRoles, gapFactor: number): Omit<RequirementResult, keyof RequirementDef | "params"> & { verdict: Verdict } {
+function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | boolean>, roles: EffectiveRoles): Omit<RequirementResult, keyof RequirementDef | "params"> & { verdict: Verdict } {
   const topics = selectTopics(a, def.select, roles);
   const perTopic: TopicVerdict[] = [];
   const violations: Violation[] = [];
@@ -169,7 +281,7 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
       const p95 = num(p.p95_ms) * NS_PER_MS;
       const maxL = num(p.max_ms, Infinity) * NS_PER_MS;
       const names = new Set(topics.map((t) => t.topic));
-      for (const e of a.edges.filter((x) => x.kind === "exact" && names.has(x.output))) {
+      for (const e of primaryEdges(a, names)) {
         const t = a.topics.find((x) => x.topic === e.output)!;
         const s = e.latencySummary;
         const bad = (i: number) => e.latency[i] > maxL;
@@ -200,7 +312,7 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
       const maxR = num(p.max_ratio);
       const maxRun = num(p.max_run, Infinity);
       const names = new Set(topics.map((t) => t.topic));
-      for (const e of a.edges.filter((x) => x.kind === "exact" && names.has(x.output))) {
+      for (const e of primaryEdges(a, names)) {
         let longest = 0;
         for (const [s, en, len] of e.dropRuns) {
           longest = Math.max(longest, len);
@@ -314,8 +426,12 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
       break;
     }
     default:
-      return { verdict: "N/A", summary: `Unknown requirement kind: ${def.kind}`, perTopic, violations };
+      // parseThresholds rejects unknown kinds; reaching this means a config built in code
+      throw new Error(`Unknown requirement kind \`${def.kind}\` in ${def.id} (known: ${Object.keys(CHECK_KINDS).join(", ")})`);
   }
+  const located = enforceVerdictInvariant(a, def, perTopic, violations);
+  violations.length = 0;
+  violations.push(...located);
   const evaluated = perTopic.filter((t) => t.verdict !== "N/A");
   const verdict: Verdict = evaluated.length === 0 ? "N/A" : evaluated.every((t) => t.verdict === "PASS") ? "PASS" : "FAIL";
   const failed = evaluated.filter((t) => t.verdict === "FAIL").length;
@@ -323,7 +439,6 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
     verdict === "N/A"
       ? "No topic matches the selector — the requirement cannot be verified from the recording."
       : `${evaluated.length - failed}/${evaluated.length} PASS, ${violations.length} violations located in time`;
-  void gapFactor;
   return { verdict, summary, perTopic, violations };
 }
 
@@ -331,7 +446,7 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
 export function evaluate(a: Analysis, cfg: ThresholdsConfig, profile: ProfileName, roles: EffectiveRoles = autoRoles): RequirementResult[] {
   return cfg.requirements.map((def) => {
     const params = def[profile] ?? {};
-    const r = evalOne(a, def, params, roles, cfg.gap_factor);
+    const r = evalOne(a, def, params, roles);
     return { id: def.id, title: def.title, title_ro: def.title_ro, kind: def.kind, safety: !!def.safety, verification: def.verification, rationale: def.rationale, params, ...r };
   });
 }
@@ -350,14 +465,61 @@ export interface ReportEntry {
   t_start_rel_s?: number;
 }
 
+/** Per-topic evidence in a report; margin > 0 = inside the limit, < 0 = outside. */
+export interface ReportTopicEntry {
+  topic: string;
+  verdict: Verdict;
+  measured: number | null;
+  limit: number | null;
+  unit: string;
+  margin_abs: number | null;
+  margin_pct: number | null;
+  note?: string;
+}
+
 export interface TestReport {
+  /** "lumen.report/v1" when written by the CLI (absent in older files) */
+  schema?: string;
+  id?: string;
+  provenance?: unknown;
   tool: string;
   file: string;
   sha256: string;
   profile: ProfileName | string;
   generated_at: string;
-  results: Array<{ requirement: string; title: string; verdict: Verdict; summary: string; safety: boolean }>;
+  results: Array<{
+    requirement: string;
+    title: string;
+    verdict: Verdict;
+    summary: string;
+    safety: boolean;
+    kind?: string;
+    verification?: string;
+    params?: Record<string, number | boolean>;
+    per_topic?: ReportTopicEntry[];
+    violations?: number;
+  }>;
   failures: ReportEntry[];
+}
+
+/** Kinds whose limit is a lower bound (measured must be ≥ limit); all others are upper bounds. */
+const LOWER_BOUND_KINDS = new Set(["rate_min", "match_min", "valid_min", "fov_sync"]);
+
+const fin = (v: number, d = 6) => (Number.isFinite(v) ? +v.toFixed(d) : null);
+
+function topicEntry(kind: string, t: TopicVerdict): ReportTopicEntry {
+  const lower = LOWER_BOUND_KINDS.has(kind);
+  const m = Number.isFinite(t.measured) && Number.isFinite(t.limit) ? (lower ? t.measured - t.limit : t.limit - t.measured) : NaN;
+  return {
+    topic: t.topic,
+    verdict: t.verdict,
+    measured: fin(t.measured),
+    limit: fin(t.limit),
+    unit: t.unit,
+    margin_abs: fin(m),
+    margin_pct: Number.isFinite(m) && t.limit !== 0 ? fin((m / Math.abs(t.limit)) * 100, 2) : null,
+    note: t.note,
+  };
 }
 
 export function toReport(a: Analysis, results: RequirementResult[], profile: string, tool: string): TestReport {
@@ -369,7 +531,18 @@ export function toReport(a: Analysis, results: RequirementResult[], profile: str
     sha256: a.sha256,
     profile,
     generated_at: new Date().toISOString(),
-    results: results.map((r) => ({ requirement: r.id, title: r.title, verdict: r.verdict, summary: r.summary, safety: r.safety })),
+    results: results.map((r) => ({
+      requirement: r.id,
+      title: r.title,
+      verdict: r.verdict,
+      summary: r.summary,
+      safety: r.safety,
+      kind: r.kind,
+      verification: r.verification,
+      params: r.params,
+      per_topic: r.perTopic.map((t) => topicEntry(r.kind, t)),
+      violations: r.violations.length,
+    })),
     failures: results.flatMap((r) =>
       r.violations.map((v) => ({
         requirement: v.requirement,
