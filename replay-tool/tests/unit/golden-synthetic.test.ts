@@ -9,7 +9,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { analyzeRecording } from "../../src/core/analyze";
-import { computeConsistencyStreaming } from "../../src/core/consistency";
+import { clusterViolations } from "../../src/core/cluster";
+import { computeConsistencyStreaming } from "../../src/core/consistency-stream";
 import { autoRoles, evaluate, parseThresholds, type RequirementResult, type Violation } from "../../src/core/requirements";
 import type { Analysis } from "../../src/core/types";
 import { nodeSource } from "../../scripts/node-source";
@@ -75,6 +76,39 @@ describe("GS-A synthetic-base answer key", () => {
   });
 });
 
+describe("violation clustering on GS-A (one candidate per cause)", () => {
+  const faultOf = (m: { requirement: string; topic: string; start_s: number; end_s: number }) =>
+    key.faults.filter((f) => belongs({ requirement: m.requirement, topic: m.topic, startNs: m.start_s * 1e9, endNs: m.end_s * 1e9 } as Violation, f)).map((f) => f.id);
+  for (const profile of ["derived", "strict"] as const) {
+    it(`never mixes two faults in one cluster, and keeps each fault in one cluster (${profile})`, () => {
+      const cl = clusterViolations(a, res[profile], autoRoles);
+      const clusterFaults = cl.map((c) => ({ id: c.id, faults: [...new Set(c.members.flatMap(faultOf))].sort() }));
+      for (const c of clusterFaults) expect(c.faults.length, `${c.id} mixes ${c.faults.join(", ")}`).toBeLessThanOrEqual(1);
+      for (const f of key.faults.filter((x) => x[profile].length)) {
+        const holding = clusterFaults.filter((c) => c.faults.includes(f.id)).map((c) => c.id);
+        expect({ fault: f.id, clusters: holding.length }).toEqual({ fault: f.id, clusters: 1 });
+      }
+      expect(cl.reduce((n, c) => n + c.violations, 0)).toBe(all(profile).length);
+    });
+  }
+  it("turns the derived report into exactly one cluster per detected fault, with the expected origin hints", () => {
+    const cl = clusterViolations(a, res.derived, autoRoles);
+    const detected = key.faults.filter((f) => f.derived.length);
+    expect(cl.length).toBe(detected.length);
+    expect(cl.length).toBe((key as unknown as { triage_expectation_derived: { clusters: number } }).triage_expectation_derived.clusters);
+    const hint = (id: string) => cl.find((c) => c.members.some((m) => faultOf(m).includes(id)))!.origin_hint;
+    expect(hint("F10")).toBe("sensor-or-data");
+    expect(hint("F4")).toBe("input");
+    expect(hint("F1")).toBe("output");
+    expect(cl.find((c) => c.persistent)!.members.every((m) => faultOf(m).includes("F5"))).toBe(true);
+  });
+  it("gives the same signatures on a second run (stable across recordings of the same problem)", () => {
+    const x = clusterViolations(a, res.strict, autoRoles).map((c) => c.signature);
+    const y = clusterViolations(a, evaluate(a, cfg, "strict"), autoRoles).map((c) => c.signature);
+    expect(y).toEqual(x);
+  });
+});
+
 describe("thresholds file validation", () => {
   const base = readFileSync("config/thresholds.yaml", "utf8");
   it("rejects an unknown kind", () => {
@@ -88,5 +122,14 @@ describe("thresholds file validation", () => {
   });
   it("accepts the shipped file", () => {
     expect(parseThresholds(base).requirements.length).toBe(16);
+  });
+});
+
+describe("check-kind catalogue validation", () => {
+  const base = readFileSync("config/thresholds.yaml", "utf8");
+  it("rejects a missing required parameter, a wrong type and an out-of-range ratio", () => {
+    expect(() => parseThresholds(base.replace("derived: { max_median_rel_error: 0.03, max_ratio: 0.01 }", "derived: { max_ratio: 0.01 }"))).toThrow(/derived.max_median_rel_error` is required/);
+    expect(() => parseThresholds(base.replace("derived: { max_median_rel_error: 0.03, max_ratio: 0.01 }", 'derived: { max_median_rel_error: "3%", max_ratio: 0.01 }'))).toThrow(/must be a number/);
+    expect(() => parseThresholds(base.replace("derived: { max_median_rel_error: 0.03, max_ratio: 0.01 }", "derived: { max_median_rel_error: 0.03, max_ratio: 5 }"))).toThrow(/outside \[0, 1\]/);
   });
 });

@@ -129,8 +129,8 @@ requirements:
     strict: { max_ratio: 0.2 }
 
   - id: REQ-CONT-04
-    title: Coverage (valid values) per output message is sufficient
-    title_ro: Acoperirea (valori valide) per mesaj de ieșire este suficientă
+    title: Coverage (share of valid values) per output message is at least the minimum ratio
+    title_ro: Acoperirea (ponderea valorilor valide) per mesaj de ieșire atinge cel puțin raportul minim
     kind: valid_min
     select: { role: output }
     safety: true

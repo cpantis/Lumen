@@ -13,7 +13,7 @@
  * overrides in the app and inferred values in the CLI both work.
  */
 import { parsePointCloud, type RosPointCloud2 } from "./pointcloud";
-import { pixelValue, type RosImage } from "./image";
+import { pixelReader, type RosImage } from "./image";
 import {
   assumedIntrinsics,
   consistency,
@@ -27,8 +27,6 @@ import {
   type TfEdge,
 } from "./projection";
 import type { Analysis, Role, TopicData } from "./types";
-import { iterateAll, type OpenedRecording } from "./analyze";
-import { makeDecoder, type ChannelInfo } from "./decode";
 
 /** Returns the decoded message `index` of `topic`. */
 export type MessageGetter = (topic: string, index: number) => Promise<unknown>;
@@ -144,7 +142,8 @@ export function pairConsistency(cloudMsg: unknown, depthMsg: unknown, cal: Calib
   const cloud = parsePointCloud(cloudMsg as RosPointCloud2);
   const img = depthMsg as RosImage;
   const scale = depthScale(img.encoding);
-  return consistency(cloud.positions, cal, (u, v) => pixelValue(img, u, v) * scale, stride);
+  const px = pixelReader(img);
+  return consistency(cloud.positions, cal, (u, v) => px(u, v) * scale, stride);
 }
 
 export async function consistencyOverTime(ft: FovTopics, cal: Calibration, get: MessageGetter, maxPairs = Infinity, onProgress?: (f: number) => void): Promise<ConsistencySample[]> {
@@ -168,7 +167,8 @@ export async function estimateParameters(ft: FovTopics, start: Calibration, keys
       const [c, d] = await Promise.all([get(ft.cloud!.topic, ci), get(ft.depth!.topic, di)]);
       const img = d as RosImage;
       const scale = depthScale(img.encoding);
-      return { positions: parsePointCloud(c as RosPointCloud2).positions, depthAt: (u: number, v: number) => pixelValue(img, u, v) * scale };
+      const px = pixelReader(img);
+      return { positions: parsePointCloud(c as RosPointCloud2).positions, depthAt: (u: number, v: number) => px(u, v) * scale };
     }),
   );
   const cost = (cal: Calibration) => loaded.reduce((s, p) => s + consistency(p.positions, cal, p.depthAt, 2).cost, 0) / Math.max(1, loaded.length);
@@ -190,85 +190,3 @@ export async function computeConsistency(a: Analysis, get: MessageGetter, r: Rol
   return out;
 }
 
-/**
- * Node / headless path: reads the recording in one forward pass per need instead of random
- * access. Small topics (TF, CameraInfo) are collected first for the calibration; then the
- * clouds and depth images of every FOV are streamed together and each stamp pair is checked
- * as soon as both halves have arrived, so memory stays bounded by the unmatched backlog.
- * Indices are per-channel arrival order, the same as `analyzeRecording`'s.
- */
-export async function computeConsistencyStreaming(rec: OpenedRecording, a: Analysis, r: RoleAccess): Promise<FovConsistency[]> {
-  const chanOf = new Map<string, ChannelInfo>();
-  for (const c of rec.channels.values()) if (!chanOf.has(c.topic)) chanOf.set(c.topic, c);
-  const decoders = new Map<number, (d: Uint8Array) => unknown>();
-  const decoderFor = (id: number) => {
-    let d = decoders.get(id);
-    if (!d) {
-      const ch = rec.channels.get(id)!;
-      d = makeDecoder(ch, rec.schemas.get(ch.schemaId));
-      decoders.set(id, d);
-    }
-    return d;
-  };
-  const fovs = [...new Set(a.topics.map((t) => r.fov(t)).filter((f): f is string => !!f))].sort();
-  const plans = fovs.map((fov) => fovTopics(a, fov, r)).filter((ft) => ft.cloud && ft.depth);
-  if (!plans.length) return [];
-
-  // 1. calibration inputs: first message of CameraInfo, TF as tfEdges() reads it
-  const small = new Map<string, unknown[]>();
-  const smallTopics = [...new Set([...a.topics.filter((t) => t.type === "tf2_msgs/TFMessage").map((t) => t.topic), ...plans.flatMap((p) => (p.cameraInfo ? [p.cameraInfo.topic] : []))])].filter((t) => chanOf.has(t));
-  const limit = (topic: string) => (topic.includes("static") ? Infinity : /camera_info/i.test(topic) || a.topics.find((t) => t.topic === topic)?.type === "sensor_msgs/CameraInfo" ? 1 : 50);
-  if (smallTopics.length) {
-    for await (const m of iterateAll(rec, smallTopics)) {
-      const topic = rec.channels.get(m.channelId)?.topic;
-      if (!topic) continue;
-      const arr = small.get(topic) ?? [];
-      if (arr.length < limit(topic)) arr.push(decoderFor(m.channelId)(m.data));
-      small.set(topic, arr);
-    }
-  }
-  const smallGet: MessageGetter = async (topic, index) => small.get(topic)?.[index];
-  const cals = new Map<string, Calibration>();
-  for (const p of plans) cals.set(p.fov, await autoCalibration(a, p, smallGet));
-
-  // 2. one pass over all clouds and depth images
-  const want = new Map<string, { plan: FovTopics; side: "cloud" | "depth"; pair: Map<number, number> }>();
-  const samples = new Map<string, ConsistencySample[]>();
-  for (const p of plans) {
-    const ps = stampPairs(p);
-    want.set(p.cloud!.topic, { plan: p, side: "cloud", pair: new Map(ps.map(([c, d]) => [c, d])) });
-    want.set(p.depth!.topic, { plan: p, side: "depth", pair: new Map(ps.map(([c, d]) => [d, c])) });
-    samples.set(p.fov, []);
-  }
-  const counter = new Map<number, number>();
-  const pendingCloud = new Map<string, Map<number, unknown>>();
-  const pendingDepth = new Map<string, Map<number, unknown>>();
-  for await (const m of iterateAll(rec, [...want.keys()])) {
-    const topic = rec.channels.get(m.channelId)?.topic;
-    const w = topic ? want.get(topic) : undefined;
-    const idx = counter.get(m.channelId) ?? 0;
-    counter.set(m.channelId, idx + 1);
-    if (!w || !w.pair.has(idx)) continue;
-    const msg = decoderFor(m.channelId)(m.data);
-    const fov = w.plan.fov;
-    const mine = (w.side === "cloud" ? pendingCloud : pendingDepth);
-    const other = (w.side === "cloud" ? pendingDepth : pendingCloud);
-    if (!mine.has(fov)) mine.set(fov, new Map());
-    if (!other.has(fov)) other.set(fov, new Map());
-    const partner = w.pair.get(idx)!;
-    const otherMsg = other.get(fov)!.get(partner);
-    if (otherMsg === undefined) {
-      mine.get(fov)!.set(idx, msg);
-      continue;
-    }
-    other.get(fov)!.delete(partner);
-    const [ci, di, cm, dm] = w.side === "cloud" ? [idx, partner, msg, otherMsg] : [partner, idx, otherMsg, msg];
-    const res = pairConsistency(cm, dm, cals.get(fov)!);
-    const c = w.plan.cloud!;
-    samples.get(fov)!.push({ t: c.log[ci], stamp: c.stamp[ci], cloudIndex: ci, depthIndex: di, medianRelError: res.medianRelError, p90RelError: res.p90RelError, inImageRatio: res.inImageRatio, compared: res.compared });
-  }
-  return plans.map((p) => {
-    const s = samples.get(p.fov)!.sort((x, y) => x.cloudIndex - y.cloudIndex);
-    return { fov: p.fov, cloud: p.cloud!.topic, depth: p.depth!.topic, calibration: cals.get(p.fov)!, samples: s, pairsAvailable: stampPairs(p).length };
-  });
-}

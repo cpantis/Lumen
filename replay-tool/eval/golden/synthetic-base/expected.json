@@ -45,5 +45,5 @@
   "no_violations_on": ["/component/status"],
   "roles": { "/component/status": "unknown" },
   "derived_all_violations_attributed": true,
-  "triage_expectation_derived": { "issues": 8, "questions": 1, "duplicates": 0, "issues_from_status_topic": 0 }
+  "triage_expectation_derived": { "clusters": 9, "issues": 9, "questions": 1, "duplicates": 0, "issues_from_status_topic": 0, "note": "one cluster per fault detected in the derived profile (F7 is strict only); F5 is an issue and a question (is half rate intended?)" }
 }

@@ -11,6 +11,10 @@
  *   metrics.json         lumen.metrics/v1   (incl. the Python-suite metrics per output)
  *   report-derived.json  lumen.report/v1
  *   report-strict.json   lumen.report/v1
+ *   clusters-derived.json, clusters-strict.json  lumen.clusters/v1 (violations grouped by cause)
+ *   issue-drafts-<profile>.json  lumen.issue-drafts/v1 (structured evidence per cluster, no prose)
+ *   figures/<profile>-C<n>.svg   evidence figure per cluster
+ *   impact.json          lumen.impact/v1 (2.5: walking speed, worst "blind" moments)
  *   requirements-vs-stamptrace.json  with --requirements (informational, no PASS/FAIL of record)
  *   junit.xml            with --junit (both profiles)
  * Cloud ↔ depth consistency (2.3) is computed for every FOV with both outputs (all stamp
@@ -30,7 +34,10 @@ import { toJUnit } from "../src/core/junit";
 import { buildMetrics } from "../src/core/metrics";
 import { computeParity } from "../src/core/parity";
 import { seal, type Provenance } from "../src/core/provenance";
-import { computeConsistencyStreaming } from "../src/core/consistency";
+import { clusterViolations } from "../src/core/cluster";
+import { issueDraft, speedOf, worstMoments } from "../src/core/evidence";
+import { clusterFigure } from "../src/core/figure";
+import { computeConsistencyStreaming } from "../src/core/consistency-stream";
 import { autoRoles, evaluate, parseThresholds, toReport, type RequirementResult, type TestReport } from "../src/core/requirements";
 import { evaluatePyRequirements, parsePyRequirements } from "../src/core/pyreq";
 import { sha256Hex } from "../src/core/sha256";
@@ -96,9 +103,21 @@ for (const profile of ["derived", "strict"] as const) {
   const rep = seal("lumen.report/v1", provenance, toReport(analysis, res, profile, TOOL) as unknown as Record<string, unknown>) as unknown as TestReport;
   reports.push(rep);
   write(`report-${profile}.json`, rep);
+  const clusters = clusterViolations(analysis, res, autoRoles);
+  write(`clusters-${profile}.json`, seal("lumen.clusters/v1", provenance, { file: analysis.fileName, sha256: analysis.sha256, profile, report_id: (rep as unknown as { id: string }).id, rule: "same causal group (FOV ∪ exact edges), same persistence, overlapping windows ± 1.5 × slowest median period (≥ 100 ms)", clusters }));
   console.log(`\n== Profile ${profile} ==`);
   for (const r of res) console.log(`${r.verdict.padEnd(4)} ${r.id.padEnd(13)} ${r.safety ? "[safety] " : ""}${r.title} — ${r.summary}`);
+  mkdirSync(join(outDir, "figures"), { recursive: true });
+  const drafts = clusters.map((c) => {
+    const fig = `figures/${profile}-${c.id}.svg`;
+    writeFileSync(join(outDir, fig), clusterFigure(analysis, c) + "\n");
+    return issueDraft(analysis, c, res, profile, { figure: fig });
+  });
+  write(`issue-drafts-${profile}.json`, seal("lumen.issue-drafts/v1", provenance, { file: analysis.fileName, sha256: analysis.sha256, profile, clusters_id: (JSON.parse(readFileSync(join(outDir, `clusters-${profile}.json`), "utf8")) as { id: string }).id, drafts }));
+  console.log(`${res.flatMap((r) => r.violations).length} violations → ${clusters.length} candidate problems (clusters-${profile}.json, issue-drafts-${profile}.json)`);
 }
+const speed = speedOf(analysis);
+write("impact.json", seal("lumen.impact/v1", provenance, { file: analysis.fileName, sha256: analysis.sha256, speed, worst_moments: worstMoments(analysis, autoRoles, speed.speed_mps) }));
 const junit = opt("--junit", "");
 if (junit) {
   mkdirSync(dirname(junit), { recursive: true });

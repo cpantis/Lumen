@@ -5,6 +5,7 @@
  * the recording ranked by "blind" distance.
  */
 import { useMemo } from "react";
+import { worstMoments } from "../core/evidence";
 import { DEFAULT_SPEED_MPS, distanceM, estimateMotion, fmtDistance } from "../core/motion";
 import { effectiveRole, jumpTo, results } from "../state/actions";
 import { app, useApp } from "../state/store";
@@ -22,18 +23,7 @@ export function SafetyView() {
   const speed = s.speedOverride ?? motion.speedMps;
   const outputs = a.topics.filter((t) => effectiveRole(t, s) === "output" && t.count > 1);
 
-  const worst = useMemo(() => {
-    const items: Array<{ t: number; dur: number; what: string; topics: string[] }> = [];
-    for (const o of outputs) for (let i = 1; i < o.count; i++) {
-      const d = o.log[i] - o.log[i - 1];
-      if (d > 2 * o.rate.medianPeriodNs) items.push({ t: o.log[i - 1], dur: d, what: `no new output on ${o.topic}`, topics: [o.topic] });
-    }
-    for (const e of a.edges.filter((x) => x.kind === "exact")) {
-      const ot = a.topics.find((t) => t.topic === e.output)!;
-      for (let j = 0; j < e.latency.length; j++) if (e.latency[j] > e.latencySummary.p95 * 1.5) items.push({ t: ot.log[j], dur: e.latency[j], what: `latency ${fmt.ms(e.latency[j])} ${e.input} → ${e.output}`, topics: [e.input, e.output] });
-    }
-    return items.sort((x, y) => y.dur - x.dur).slice(0, 25);
-  }, [a, outputs]);
+  const worst = useMemo(() => worstMoments(a, { role: (t) => effectiveRole(t, s) }, speed).map((m) => ({ t: m.t_s * 1e9, dur: m.duration_ms * 1e6, what: m.what, topics: m.topics })), [a, s.roleOverrides, speed]);
 
   const safety = results(s.profile, s).filter((r) => r.safety);
   const other = results(s.profile, s).filter((r) => !r.safety);

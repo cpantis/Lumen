@@ -4,7 +4,7 @@
  * individual decoded messages on demand (LRU cache + prefetch of the next frames),
  * and numeric field series for the generic plot panel. The UI thread never decodes.
  */
-import { computeConsistencyStreaming } from "../core/consistency";
+import { computeConsistencyStreaming } from "../core/consistency-stream";
 import { autoRoles } from "../core/requirements";
 import { analyzeRecording, iterateAll, readBlock, type OpenedRecording, type PartRef } from "../core/analyze";
 import { makeDecoder, shortType, type Decoder } from "../core/decode";

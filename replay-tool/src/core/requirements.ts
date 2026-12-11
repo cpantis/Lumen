@@ -85,23 +85,45 @@ export interface RequirementResult {
  * rule reads, is rejected: a check that silently becomes N/A, or a setting that looks
  * effective but is ignored, would make a report claim something it did not verify.
  */
-export const CHECK_KINDS: Record<string, readonly string[]> = {
-  rate_min: ["min_hz", "window_s"],
-  gap_max: ["max_ms"],
-  latency: ["p95_ms", "max_ms"],
-  match_min: ["min_ratio"],
-  drop_max: ["max_ratio", "max_run"],
-  empty_max: ["max_ratio"],
-  invalid_max: ["max_ratio"],
-  nan_max: ["max_ratio"],
-  valid_min: ["min_ratio"],
-  out_of_range_max: ["max_ratio"],
-  duplicate_max: ["max_ratio", "max_run"],
-  stamp_monotonic: ["allow_duplicates"],
-  clock_offset_max: ["p95_ms"],
-  fov_sync: ["min_complete_ratio", "max_spread_ms"],
-  consistency_max: ["max_median_rel_error", "max_ratio"],
+export interface ParamSchema {
+  type: "number" | "boolean";
+  unit: string;
+  /** upper: a measurement above fails; lower: below fails; flag: a switch */
+  bound: "upper" | "lower" | "flag";
+  /** absent = required in every profile the requirement defines */
+  default?: number | boolean;
+  min?: number;
+  max?: number;
+  description: string;
+}
+export interface KindSchema {
+  description: string;
+  /** what the check needs from the recording */
+  needs: string;
+  params: Record<string, ParamSchema>;
+}
+
+const ratio = (description: string, bound: "upper" | "lower" = "upper"): ParamSchema => ({ type: "number", unit: "ratio", bound, min: 0, max: 1, description });
+/** The check-kind catalogue: every kind the evaluator implements, with its parameter schemas. */
+export const CHECK_KIND_SCHEMAS: Record<string, KindSchema> = {
+  rate_min: { description: "Publication rate over a sliding window stays above a minimum", needs: "log times", params: { min_hz: { type: "number", unit: "Hz", bound: "lower", min: 0, description: "minimum rate in every window" }, window_s: { type: "number", unit: "s", bound: "flag", default: 1, min: 0.01, description: "window length" } } },
+  gap_max: { description: "No interval between consecutive messages exceeds a maximum", needs: "log times", params: { max_ms: { type: "number", unit: "ms", bound: "upper", min: 0, description: "longest allowed interval" } } },
+  latency: { description: "Input → output latency via exact header.stamp links", needs: "exact input → output edges", params: { p95_ms: { type: "number", unit: "ms", bound: "upper", min: 0, description: "95th percentile limit" }, max_ms: { type: "number", unit: "ms", bound: "upper", default: Infinity, min: 0, description: "single-message limit (absent = none)" } } },
+  match_min: { description: "Share of output messages traceable to an input frame", needs: "std_msgs/Header on outputs", params: { min_ratio: ratio("minimum matched share", "lower") } },
+  drop_max: { description: "Input frames with no output (skipped frames)", needs: "exact input → output edges", params: { max_ratio: ratio("maximum skipped share"), max_run: { type: "number", unit: "frames", bound: "upper", default: Infinity, min: 0, description: "longest run of consecutive skipped frames (absent = none)" } } },
+  empty_max: { description: "Messages with no payload", needs: "decoded messages", params: { max_ratio: ratio("maximum empty share") } },
+  invalid_max: { description: "Structurally invalid or undecodable messages", needs: "decoded messages", params: { max_ratio: ratio("maximum invalid share") } },
+  nan_max: { description: "NaN / Inf values per message", needs: "decoded payload values", params: { max_ratio: ratio("maximum NaN share in any message") } },
+  valid_min: { description: "Valid (finite, non-zero) values per message", needs: "decoded payload values", params: { min_ratio: ratio("minimum valid share in every message", "lower") } },
+  out_of_range_max: { description: "Values outside the plausible ranges per message", needs: "decoded payload values + plausible_ranges", params: { max_ratio: ratio("maximum out-of-range share in any message") } },
+  duplicate_max: { description: "Identical consecutive payloads (frozen output)", needs: "payload hashes", params: { max_ratio: ratio("maximum duplicate share"), max_run: { type: "number", unit: "messages", bound: "upper", default: Infinity, min: 0, description: "longest run of identical messages (absent = none)" } } },
+  stamp_monotonic: { description: "header.stamp increases and is not ahead of the log time", needs: "std_msgs/Header", params: { allow_duplicates: { type: "boolean", unit: "", bound: "flag", default: true, description: "a repeated stamp is not a violation" } } },
+  clock_offset_max: { description: "Offset between header.stamp and log time", needs: "std_msgs/Header", params: { p95_ms: { type: "number", unit: "ms", bound: "upper", min: 0, description: "95th percentile of |log − stamp|" } } },
+  fov_sync: { description: "Outputs of one FOV published for the same moments, close together", needs: "≥ 2 outputs per FOV with headers", params: { min_complete_ratio: ratio("minimum share of moments with every output", "lower"), max_spread_ms: { type: "number", unit: "ms", bound: "upper", min: 0, description: "publication spread between outputs of one moment" } } },
+  consistency_max: { description: "Point cloud and depth image of the same stamp agree after projection", needs: "cloud + depth outputs per FOV, calibration (CameraInfo + TF or assumed)", params: { max_median_rel_error: { type: "number", unit: "ratio", bound: "upper", min: 0, description: "per-pair median relative depth error" }, max_ratio: ratio("maximum share of comparable pairs over the limit") } },
 };
+/** kind → parameter names (derived from the catalogue) */
+export const CHECK_KINDS: Record<string, readonly string[]> = Object.fromEntries(Object.entries(CHECK_KIND_SCHEMAS).map(([k, v]) => [k, Object.keys(v.params)]));
 
 const TOP_KEYS = new Set(["version", "plausible_ranges", "assumptions", "requirements"]);
 const REQ_KEYS = new Set(["id", "title", "title_ro", "kind", "select", "safety", "verification", "rationale", "derived", "strict"]);
@@ -128,8 +150,20 @@ export function parseThresholds(text: string): ThresholdsConfig {
       errors.push(`${where}: unknown kind \`${r.kind}\` (known: ${Object.keys(CHECK_KINDS).join(", ")})`);
       continue;
     }
+    const schema = CHECK_KIND_SCHEMAS[r.kind].params;
     for (const prof of ["derived", "strict"] as const) {
-      for (const k of Object.keys(r[prof] ?? {})) if (!params.includes(k)) errors.push(`${where}: parameter \`${prof}.${k}\` is not read by kind ${r.kind} (reads: ${params.join(", ")})`);
+      const given = r[prof];
+      if (given === undefined) continue;
+      for (const [k, v] of Object.entries(given)) {
+        const ps = schema[k];
+        if (!ps) {
+          errors.push(`${where}: parameter \`${prof}.${k}\` is not read by kind ${r.kind} (reads: ${params.join(", ")})`);
+          continue;
+        }
+        if (typeof v !== ps.type) errors.push(`${where}: \`${prof}.${k}\` must be a ${ps.type}${ps.unit ? ` (${ps.unit})` : ""}, got ${JSON.stringify(v)}`);
+        else if (typeof v === "number" && ((ps.min !== undefined && v < ps.min) || (ps.max !== undefined && v > ps.max))) errors.push(`${where}: \`${prof}.${k}\` = ${v} is outside [${ps.min ?? "-∞"}, ${ps.max ?? "∞"}] ${ps.unit}`);
+      }
+      for (const [k, ps] of Object.entries(schema)) if (ps.default === undefined && given[k] === undefined) errors.push(`${where}: \`${prof}.${k}\` is required by kind ${r.kind} (no default)`);
     }
   }
   if (errors.length) throw new Error(`Invalid thresholds file:\n- ${errors.join("\n- ")}`);

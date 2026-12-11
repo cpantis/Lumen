@@ -17,15 +17,21 @@ npx tsx scripts/metrics-cli.ts recording.mcap --thresholds my-component.yaml \
 | `strict-safety` | a safety-critical requirement of the strict profile fails | release gate: "ready for the product" (waivers are a human decision) |
 | `none` | never (only a broken run exits ≠ 0) | reporting only |
 
-Exit code 2 = usage error or invalid thresholds file (unknown key, unknown kind, or a
-parameter that no rule reads: such a file is rejected instead of silently ignored).
+Exit code 2 = usage error or invalid thresholds file (unknown key, unknown kind, a parameter
+that no rule reads, a required parameter missing, a wrong type or a value out of range: such a
+file is rejected instead of silently ignored). The catalogue of kinds and parameter schemas:
+`npm run tool -- kinds`; a quality check of the file: `npm run tool -- lint-thresholds`.
 
 ## Files written to `--out`
 
 | File | Schema | Content |
 |---|---|---|
-| `metrics.json` | `lumen.metrics/v1` | per-topic rates, gaps, content ratios; per-edge latency; Python-suite metrics per output |
+| `metrics.json` | `lumen.metrics/v1` | per-topic rates, gaps, content ratios; per-edge latency; Python-suite metrics per output; cloud ↔ depth consistency per FOV (`--no-consistency` skips it) |
 | `report-derived.json`, `report-strict.json` | `lumen.report/v1` | per requirement: verdict, kind, parameters, per-topic measured / limit / unit / margin; every violation located in time |
+| `clusters-<profile>.json` | `lumen.clusters/v1` | violations grouped by cause: same causal group (FOV ∪ exact edges), same persistence, overlapping windows; per cluster a `signature` stable across recordings and a heuristic `origin_hint` |
+| `issue-drafts-<profile>.json` | `lumen.issue-drafts/v1` | structured evidence per cluster (requirements, window in relative and absolute ns, members, impact, deep link, reproduction steps, figure); no prose, no severity |
+| `figures/<profile>-C<n>.svg` | SVG | message ticks per topic, violations, cluster window, latency panel |
+| `impact.json` | `lumen.impact/v1` | walking speed (IMU or assumption) and the worst "blind" moments in metres walked |
 | `junit.xml` (with `--junit`) | JUnit XML | one test case per requirement and profile |
 
 Report invariant: a requirement is **FAIL if and only if it has at least one located
