@@ -14,7 +14,13 @@
  *   imu                     200 Hz, walking at 1.8 steps/s, glitch |a|=120 m/s² at 5 s
  *   /component/status       JSON-encoded topic (generic panel)
  *
- * Usage: npm run gen:synthetic -- [out.mcap] [--seconds 20] [--unindexed] [--lz4]
+ * Usage: npm run gen:synthetic -- [out.mcap] [--seconds 20] [--unindexed] [--lz4] [--faults F1,F3|none|all]
+ *
+ * --faults selects the injected defects (ids as in eval/golden/synthetic-base/expected.json);
+ * the default "all" gives the golden recording byte for byte. "none" gives a clean recording
+ * (the 4 % random drops and the two cameras' 3 ms offset are normal behaviour, not faults).
+ * Used to qualify tests by fault injection: a test must pass on the clean recording and fail
+ * on the faults of its failure mode.
  */
 import { McapWriter, type IWritable } from "@mcap/core";
 import { parse } from "@foxglove/rosmsg";
@@ -35,6 +41,12 @@ const secIdx = args.indexOf("--seconds");
 const SECONDS = secIdx >= 0 ? Number(args[secIdx + 1]) : 20;
 const UNINDEXED = args.includes("--unindexed");
 const LZ4 = args.includes("--lz4") || !nodeZstd.zstdCompressSync; // default: zstd (smaller demo download); --lz4 exercises the lz4 path
+const fIdx = args.indexOf("--faults");
+const FAULT_ARG = fIdx >= 0 ? args[fIdx + 1] : "all";
+const ALL_FAULTS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"];
+const FAULTS = new Set(FAULT_ARG === "all" ? ALL_FAULTS : FAULT_ARG === "none" ? [] : FAULT_ARG.split(","));
+for (const f of FAULTS) if (!ALL_FAULTS.includes(f)) throw new Error(`unknown fault ${f} (known: ${ALL_FAULTS.join(", ")})`);
+const on = (f: string) => FAULTS.has(f);
 
 // ---------------------------------------------------------------------------------
 let seed = 0x1e5;
@@ -248,7 +260,7 @@ async function main() {
     const step = 1.8;
     let az = 9.81 + 2.2 * Math.max(0, Math.sin(2 * Math.PI * step * t)) ** 3 - 0.5 + gauss() * 0.15;
     const ax = 0.6 * Math.sin(2 * Math.PI * step * t + 1) + gauss() * 0.1;
-    if (Math.abs(t - 5) < 0.0026) az = 120; // glitch
+    if (on("F10") && Math.abs(t - 5) < 0.0026) az = 120; // glitch (F10)
     push("/imu/data", t + 0.001, {
       header: { stamp: stampOf(t), frame_id: "imu_link" },
       orientation: { x: 0, y: 0, z: 0, w: 1 },
@@ -268,9 +280,9 @@ async function main() {
     for (const c of CAMS) {
       const front = c.name === "cam_front";
       let st = front ? t : t + 0.003; // the two cameras are not hardware-synchronised
-      if (!front && f === 140) st = prevDownStamp - 0.01; // non-monotonic stamp
+      if (on("F9") && !front && f === 140) st = prevDownStamp - 0.01; // non-monotonic stamp (F9)
       if (!front) prevDownStamp = st;
-      if (front && f >= 240 && f <= 248) continue; // input gap ≈ 0.6 s
+      if (on("F4") && front && f >= 240 && f <= 248) continue; // input gap ≈ 0.6 s (F4)
       const { rgb, depth } = render(c, t);
       const header = { stamp: stampOf(st), frame_id: `${c.name}_optical` };
       const camLog = t + 0.008 + Math.abs(gauss()) * 0.002;
@@ -290,18 +302,18 @@ async function main() {
       });
 
       // --- component outputs -------------------------------------------------------
-      if (!front && f % 2 === 1) continue; // down FOV processed at half rate
-      if (front && (rand() < 0.04 || (f >= 170 && f <= 178))) continue; // drops
+      if (on("F5") && !front && f % 2 === 1) continue; // down FOV processed at half rate (F5)
+      if (front && (rand() < 0.04 || (on("F2") && f >= 170 && f <= 178))) continue; // random drops; burst (F2)
       let lat = 0.06 + gauss() * 0.008;
-      if (front && f >= 120 && f <= 125) lat += 0.25;
+      if (on("F1") && front && f >= 120 && f <= 125) lat += 0.25; // latency spike (F1)
       if (!front) lat += 0.02;
       lat = Math.max(0.03, lat);
       let depthBytes = depthTo16UC1(depth);
-      if (!front && f >= 60 && f <= 66 && lastDepth.has(c.name)) depthBytes = lastDepth.get(c.name)!; // frozen
+      if (on("F6") && !front && f >= 60 && f <= 66 && lastDepth.has(c.name)) depthBytes = lastDepth.get(c.name)!; // frozen (F6)
       lastDepth.set(c.name, depthBytes);
       push(`/${c.name}/depth`, st + lat, { header, height: H, width: W, encoding: "16UC1", is_bigendian: 0, step: W * 2, data: depthBytes });
 
-      const cloud = !front && f === 90 ? { data: new Uint8Array(), width: 0 } : depthToCloud(depth, !front && f >= 100 && f <= 110 ? 0.7 : 0.02, front && f >= 200 && f <= 215 ? 0.8 : 0);
+      const cloud = on("F7") && !front && f === 90 ? { data: new Uint8Array(), width: 0 } : depthToCloud(depth, on("F8") && !front && f >= 100 && f <= 110 ? 0.7 : 0.02, on("F3") && front && f >= 200 && f <= 215 ? 0.8 : 0); // F7 empty, F8 NaN, F3 offset
       push(`/${c.name}/points`, st + lat + 0.005 + Math.abs(gauss()) * 0.002, {
         header: { stamp: header.stamp, frame_id: `${c.name}_link` },
         height: 1,

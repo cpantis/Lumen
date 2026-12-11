@@ -22,7 +22,7 @@ Deschide apoi http://localhost:5173 și apasă **„Deschide înregistrarea demo
 |---|---|
 | `npm run dev` | server de dezvoltare (generează `public/demo.mcap`) |
 | `npm run build` | site static în `dist/` (typecheck + Vite) |
-| `npm test` | 188 de teste unitare, de integrare, de compatibilitate și cazul de referință GS-A (`eval/golden/synthetic-base/expected.json`); 8 sunt sărite fără înregistrarea reală (Vitest) |
+| `npm test` | 203 teste unitare, de integrare, de compatibilitate și cazul de referință GS-A (`eval/golden/synthetic-base/expected.json`); 8 sunt sărite fără înregistrarea reală (Vitest) |
 | `npm run conformance` | cele 416 fișiere oficiale de conformitate MCAP |
 | `npm run test:e2e` | 35 de teste Playwright: fluxurile principale, fiecare export (PNG, WebM, CSV, Markdown, raport JSON, ZIP de bug-uri), modul telefon, interfața EN și audit de accesibilitate axe-core în ambele teme |
 | `npm run test:all` | typecheck + unit + build + e2e |
@@ -30,6 +30,9 @@ Deschide apoi http://localhost:5173 și apasă **„Deschide înregistrarea demo
 | `npm run metrics -- fișier.mcap --out out/ [--junit junit.xml] [--gate derived\|derived-safety\|strict-safety\|none] [--no-consistency]` | artefacte versionate cu proveniență și `id` reproductibil: `metrics.json` (`lumen.metrics/v1`, cu consistența nor ↔ adâncime 2.3), `report-derived.json`, `report-strict.json` (`lumen.report/v1`), `clusters-<profil>.json` (încălcările grupate pe cauză), `issue-drafts-<profil>.json` + `figures/*.svg` (dovezile per problemă candidată), `impact.json` (2.5), opțional JUnit; codul de ieșire e poarta de CI (vezi [docs/ci](docs/ci/README.md)) |
 | `npm run tool -- kinds \| lint-thresholds [fișier] \| lint-text fișier.txt \| resolve text.md nume=artefact.json …` | unelte deterministe pentru oameni și agenți: catalogul tipurilor de verificare cu schemele parametrilor, verificarea cerințelor (id, criteriu măsurabil cu unitate, cuvinte vagi, ordinea profilurilor, duplicate), rezolvarea referințelor `{{ev:artefact#/pointer}}` (orice cifră fără referință e respinsă) |
 | `npm run bench -- fișier.mcap …` | debitul pe etape (analiză, consistență, evaluare, grupare + drafturi); `STAMPTRACE_PURE_JS=1` pentru comparație fără zstd nativ |
+| `npm run platform -- run fișier.mcap [--requirements cerinte.txt] [--tests manifest.json] [--known-issues known.json]` · `status` · `show <run> [--md f.md]` · `approve\|reject <run> G1..G4 --by <nume>` · `resume <run>` | pipeline-ul cu agenți (Faza 1): contract (A1) → cerințe încărcate (A2) → calificarea testelor prin injectare de defecte → acoperire (A3) → evaluare + grupare → triaj (A6) → issue (A7) → revizuire (A9); se oprește la fiecare poartă G1–G4 pentru decizia unui om, cu nume. LLM: `STAMPTRACE_LLM=baseline` (implicit, reguli deterministe, fără model) · `anthropic` · `replay:<fișier>` · `record:<fișier>` |
+| `npm run eval [-- --out raport.json]` | evaluarea agenților pe setul de referință: GS-A cap-coadă (clustere, triaj, issues, întrebări, referințe), deduplicare la o a doua rulare, GS-E cerințe cu defecte plantate, GS-F teste cu defecte plantate, GS-G erori plantate pentru revizor, GS-H instrucțiuni injectate; cod de ieșire 1 dacă pică o metrică strictă |
+| `npx tsx scripts/mcp-server.ts` | serverul MCP (stdio) cu uneltele nucleului: `catalogue`, `analyze_recording`, `evaluate_requirements`, `cluster_violations`, `lint_requirements_text`, `lint_thresholds`, `resolve_references`, `qualify_test` |
 | `npm run gen:synthetic -- out.mcap [--seconds 20] [--unindexed]` | generează înregistrarea sintetică |
 
 Cu Docker:

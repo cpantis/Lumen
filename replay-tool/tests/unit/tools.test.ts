@@ -66,6 +66,11 @@ REQ-RATE-02 Depth trebuie publicată suficient de repede.`));
     expect(by("REQ-RATE-02")).toEqual(expect.arrayContaining(["error:no-unit", "error:vague-word", "error:duplicate-id"]));
     expect(candidateKinds("Depth shall be published at 15 Hz")).toContain("rate_min");
   });
+  it("accepts a unit a few words after the number (found by GS-E)", () => {
+    const f = lintText(splitText("REQ-UP-02: The point cloud shall not contain more than 5 consecutive frames with identical content."));
+    expect(f.map((x) => x.rule)).not.toContain("no-unit");
+    expect(lintText(splitText("REQ-UP-10: Depth shall be published at 15.")).map((x) => x.rule)).toContain("no-unit");
+  });
 });
 
 import { pixelReader, pixelValue, type RosImage } from "../../src/core/image";

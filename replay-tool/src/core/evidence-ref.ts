@@ -47,6 +47,7 @@ const REF = /\{\{ev:([A-Za-z0-9_.-]+)#([^|}]*)(?:\|([^}]*))?\}\}/g;
 export const DEFAULT_ALLOWED: RegExp[] = [
   /\b(?:REQ|STD|GS|RISK|ASM|REQ-PLAT)(?:-[A-Z0-9]+)+\b/g,
   /\b[CFDQGAMR]\d{1,3}\b/g,
+  /\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b/g, // tracker keys (LUMEN-12, ABC-345)
   /\bPhase [0-9][a-z]?\b/g,
   /`[^`\n]+`/g,
 ];

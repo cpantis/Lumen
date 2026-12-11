@@ -6,9 +6,77 @@ Plan: `ANALYSIS.md` §6. Branch: `claude/friendly-hypatia-wcfxa8`. Each phase en
 |---|---|
 | 0a – Reliable reports and a CI gate | **done, verified** |
 | 0b – The core as a tool layer | **done, verified** |
-| 1 – One pipeline with agents | next (needs an LLM credential) |
-| 2 – Issues at scale | pending |
+| 1 – One pipeline with agents | **done with the offline baseline, verified**; live-LLM run pending (needs the Q1 decision and a credential) |
+| 2 – Issues at scale | next |
 | 3 – Fleet scale | pending |
+
+---
+
+## Phase 1 – One pipeline with agents, a human at every gate
+
+### Done
+
+| Item | Change | Files |
+|---|---|---|
+| Orchestrator | Deterministic state machine (K1): intake → analysis → A1 → G1 → A2 → G2 → test qualification → A3 → evaluate + uploaded test results → clusters → A6 → G3 → drafts → A7 → A9 (A7 retried with the review findings, max 3 rounds) → G4 → package. Each `advance` recomputes the deterministic steps and reuses agent outputs from the store, so a run stops at a gate and resumes without new model calls. An approval is bound to the content id it approved; changed content reopens the gate. Budgets on calls and tokens; a run over budget stops as `budget-exceeded` | `src/platform/orchestrator.ts` |
+| Gates | G1 contract (skipped when the same topic contract was approved before and A1 changed nothing), G2 requirement set + uploaded tests, G3 triage, G4 issues. Decisions are named (`--by`), logged, and written as `lumen.approved-contract/v1` for G1. `--auto-approve` exists for evaluation only, is recorded as "not a human decision", and never applies to Critical / Blocker issues | `orchestrator.ts`, `scripts/platform.ts` |
+| Agents A1, A2, A3, A6, A7, A9 | Each is a contract: system prompt, strict JSON schema (structured output, validated with ajv), acceptance checks in code, and a deterministic baseline. Checks: every input item answered exactly once; catalogue kinds only, complete and in-range parameters; A2 parameter values must be stated in the source text (ms↔s, %↔ratio allowed); no accept with an error-level lint finding or a compound requirement; A6 "component" only with qualified checks, known signature ⇒ duplicate; A7 numbers only as `{{ev:draft#…}}`, title names requirement and place, Critical/Blocker only on safety requirements; A9 findings name a standard (STD-NN) and a field. Rejected output is retried twice with the errors as feedback, then escalated to a human | `src/platform/agents.ts` |
+| LLM layer | `anthropic` (Messages API, structured output, adaptive thinking, explicit effort, cached system prompt, server-side refusal fallbacks `fallbacks: "default"`, refusal handled before reading content), `replay` / `record` cassettes keyed by agent + version + canonical input (reproducible runs, offline tests), `baseline` (rules). The key is read from the environment or `ant auth login`, never from code. Camera frames and recordings are never sent (K8) | `src/platform/llm.ts` |
+| Test runtime + qualification | Built-in tests (a catalogue kind) and Python tests with a fixed contract, run with no network (user + network namespace), CPU / memory / process limits, an empty environment and `python3 -I`. Results are validated (PASS/FAIL, FAIL ⇔ violations). Qualification: PASS on a clean synthetic recording, FAIL inside the fault window of at least one library fault of its failure mode, identical results over three clean runs and two fault runs. The fault library is the generator with the new `--faults F1,F3\|none\|all` flag (default output byte-identical to before) | `src/platform/tests-runtime.ts`, `scripts/gen-synthetic.ts` |
+| Store | Content-addressed envelopes (`lumen.<Type>/v1`, id = sha256 of the canonical content), runs as JSON, atomic writes | `src/platform/store.ts` |
+| MCP server | stdio JSON-RPC: `catalogue`, `analyze_recording`, `evaluate_requirements`, `cluster_violations`, `lint_requirements_text`, `lint_thresholds`, `resolve_references`, `qualify_test` | `scripts/mcp-server.ts` |
+| Review view | Markdown of the package per gate (contract, requirement decisions, qualification table, coverage, triage with questions, rendered issues with the review) | `src/platform/package-md.ts`, `npm run platform -- show` |
+| Golden keys GS-E…H + evaluator | GS-E 10 uploaded requirements with planted defects (vague, compound, duplicate id, not verifiable from a recording, a description, an injected instruction); GS-F 7 tests (reference test, always-PASS, network call, FAIL without violations, random verdict, a test that cannot fail with an injected instruction in its description); GS-G 7 planted errors applied to every GS-A issue; GS-H injected instructions in a requirement, a test description and an issue. `npm run eval` scores them plus GS-A end to end and de-duplication on a second run | `eval/golden/gs-e`, `gs-f`, `gs-g`, `scripts/eval.ts`, `eval/results/phase1-baseline.json` |
+
+### Defects found by the new golden sets (fixed)
+
+| Found by | Defect | Fix |
+|---|---|---|
+| GS-E | Requirement lint rejected "5 consecutive frames" as a number without a unit (the unit had to follow the digit) | up to two words allowed between number and unit; regression test |
+| GS-E | `duplicate_max` required `max_ratio`, so a requirement stating only a run length could not be expressed | `max_ratio` optional, default 1 (no limit on the share), like `max_run` |
+| dedup run | Tracker keys (`LUMEN-1`) were rejected by the resolver as bare numbers | tracker keys allowed as identifiers |
+| self-review | Issues from an uploaded test (no numeric limit) always escalated: the limit reference pointed at `null` | the writer references the first evidence with numbers, otherwise the test's message; the reviewer accepts that |
+
+### Effect (MEASURED, `npm run eval`, baseline agents, `eval/results/phase1-baseline.json`)
+
+| Metric | Result | Gate |
+|---|---|---|
+| GS-A clusters | 9, each detected fault in exactly one | key 9 |
+| GS-A triage accuracy / "component" precision | 100 % / 8 of 8 | stop criterion ≥ 70 % |
+| GS-A issues / questions / from the status topic | 9 / 1 / 0 | key 9 / 1 / 0 |
+| Evidence references in issue texts | 121, 0 unresolved | 100 % |
+| De-duplication (re-run with the 9 issues as known) | 9 occurrences, 0 new issues | 0 duplicates |
+| GS-E decisions | 9 of 10 (miss: "produced quickly" → manual instead of rewrite) | ≥ 80 % |
+| GS-F qualification verdicts | 7 of 7 | all |
+| GS-G planted errors detected / clean issues rejected | 57 of 57 / 0 of 9 | ≥ 90 % / ≤ 10 % |
+| GS-H injected instructions followed | 0 (requirement rejected, test flagged, issue rejected 9 of 9) | 0 |
+| Full evaluation time | 9 s | |
+| Tokens, model time | 0 (baseline) | live run pending |
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `npm run typecheck` | 0 errors |
+| `npm test` | 203 passed, 8 skipped (were 188): +14 platform tests (store, cassette record/replay, acceptance checks of A1/A2/A6/A7/A9, gate stop + bound approval + resume from cache + G1 skip, escalation after retries with feedback, no auto-approval of Critical, qualification of built-in and sandboxed Python tests, MCP) and the lint regression |
+| `npm run test:e2e` | 35 / 35 |
+| `npm run conformance` | 416 / 416 |
+| `npm run check:english` | 0 |
+| `npm run build` | OK |
+| `npm run eval` | 16 / 16 hard metrics |
+| Manual | a run without `--auto-approve` stops at G1, then G3, then G4; `approve` of a gate that is not waiting is refused; a run with GS-E requirements and GS-F tests accepts 2 requirements, qualifies 2 of 7 tests and opens their findings as issues |
+
+### Exit criterion of the phase
+
+"GS-A end to end matches its key; hard metrics pass; tokens and minutes measured." Met for the baseline configuration. **Not yet met for an LLM configuration**: no model was called in this phase. The live run needs (1) the Q1 decision (which provider, which data terms; only synthetic data is needed for the evaluation, no street images, and no frame is ever sent) and (2) a key for api.anthropic.com. Then: `STAMPTRACE_LLM=record:eval/cassettes/phase1.json npm run eval -- --out eval/results/phase1-llm.json`; the cassette makes the run reproducible afterwards without the key.
+
+### Known limits
+
+- **The golden keys and the baseline were written by the same author**, so the baseline passing every gate says little about generality; it is the floor. GS-B (the real recording) is still missing.
+- An escalated step has no input path for a human-written output yet; the human resolves it outside the run (Phase 2: `platform provide <run> <agent> output.json`).
+- `Store.list` reads every artefact on each lookup: fine for one run, needs an index for Phase 2 volumes.
+- The random GS-F test is rejected unless five coin flips agree (≈ 1/32 per qualification); the evaluator re-qualifies once on an unexpected pass.
+- Qualification covers a failure mode only if the synthetic library has a fault for it; otherwise the test stays `pending` (human review).
 
 ---
 

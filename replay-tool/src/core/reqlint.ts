@@ -31,7 +31,7 @@ export const VAGUE = [
 ];
 
 /** Units a measurable criterion may use. */
-const UNIT = /(?:\d)\s*(?:%|ms|s|sec|seconds?|Hz|fps|m|mm|cm|km\/h|m\/s|°|deg|rad|px|pixels?|messages?|frames?|points?|MB|GB|bytes?|ratio|x)\b|%/i;
+const UNIT = /(?:\d)\s*(?:[a-z]+\s+){0,2}(?:%|ms|s|sec|seconds?|Hz|fps|m|mm|cm|km\/h|m\/s|°|deg|rad|px|pixels?|messages?|frames?|points?|MB|GB|bytes?|ratio|x)\b|%/i;
 
 const ID = /^REQ-[A-Z]{2,6}-\d{2,3}$/;
 

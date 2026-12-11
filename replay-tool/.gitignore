@@ -8,3 +8,7 @@ playwright-report/
 public/demo.mcap
 fixtures/multipart/
 fixtures/lumen/
+
+# platform (Phase 1) local state
+.stamptrace-cache/
+.stamptrace-store/

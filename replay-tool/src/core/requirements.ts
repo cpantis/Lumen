@@ -116,7 +116,7 @@ export const CHECK_KIND_SCHEMAS: Record<string, KindSchema> = {
   nan_max: { description: "NaN / Inf values per message", needs: "decoded payload values", params: { max_ratio: ratio("maximum NaN share in any message") } },
   valid_min: { description: "Valid (finite, non-zero) values per message", needs: "decoded payload values", params: { min_ratio: ratio("minimum valid share in every message", "lower") } },
   out_of_range_max: { description: "Values outside the plausible ranges per message", needs: "decoded payload values + plausible_ranges", params: { max_ratio: ratio("maximum out-of-range share in any message") } },
-  duplicate_max: { description: "Identical consecutive payloads (frozen output)", needs: "payload hashes", params: { max_ratio: ratio("maximum duplicate share"), max_run: { type: "number", unit: "messages", bound: "upper", default: Infinity, min: 0, description: "longest run of identical messages (absent = none)" } } },
+  duplicate_max: { description: "Identical consecutive payloads (frozen output)", needs: "payload hashes", params: { max_ratio: { ...ratio("maximum duplicate share (absent = no limit on the share)"), default: 1 }, max_run: { type: "number", unit: "messages", bound: "upper", default: Infinity, min: 0, description: "longest run of identical messages (absent = none)" } } },
   stamp_monotonic: { description: "header.stamp increases and is not ahead of the log time", needs: "std_msgs/Header", params: { allow_duplicates: { type: "boolean", unit: "", bound: "flag", default: true, description: "a repeated stamp is not a violation" } } },
   clock_offset_max: { description: "Offset between header.stamp and log time", needs: "std_msgs/Header", params: { p95_ms: { type: "number", unit: "ms", bound: "upper", min: 0, description: "95th percentile of |log − stamp|" } } },
   fov_sync: { description: "Outputs of one FOV published for the same moments, close together", needs: "≥ 2 outputs per FOV with headers", params: { min_complete_ratio: ratio("minimum share of moments with every output", "lower"), max_spread_ms: { type: "number", unit: "ms", bound: "upper", min: 0, description: "publication spread between outputs of one moment" } } },
@@ -397,7 +397,7 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
       break;
     }
     case "duplicate_max": {
-      const maxR = num(p.max_ratio);
+      const maxR = num(p.max_ratio, 1);
       const maxRun = num(p.max_run, Infinity);
       for (const t of topics) {
         const dup = (i: number) => i > 0 && t.content.hash[i] === t.content.hash[i - 1] && t.content.empty[i] === 0;

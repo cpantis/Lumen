@@ -23,9 +23,12 @@
     "conformance": "tsx scripts/conformance.ts fixtures/conformance",
     "gen:realworld": "python3 scripts/gen-realworld.py fixtures/realworld",
     "tool": "tsx scripts/tool.ts",
-    "bench": "tsx scripts/bench.ts"
+    "bench": "tsx scripts/bench.ts",
+    "platform": "tsx scripts/platform.ts",
+    "eval": "tsx scripts/eval.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
     "@fontsource/jetbrains-mono": "5.3.0",
     "@fontsource/poppins": "5.3.0",
     "@foxglove/omgidl-parser": "1.2.2",
@@ -36,6 +39,7 @@
     "@foxglove/rosmsg2-serialization": "3.1.2",
     "@mcap/core": "2.4.0",
     "@msgpack/msgpack": "3.1.2",
+    "ajv": "^8.20.0",
     "cbor-x": "1.6.0",
     "fzstd": "0.1.1",
     "html-to-image": "1.11.13",
