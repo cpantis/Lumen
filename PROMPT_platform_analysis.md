@@ -40,6 +40,20 @@ Analizează cum poate evolua StampTrace dintr-un instrument folosit de un singur
 
 Rezultatul acestei sesiuni este **un document de analiză și decizie**, nu cod.
 
+## Ce primește platforma: trei intrări, toate încărcabile
+
+Platforma e un **tool în care se încarcă**, nu un pipeline legat de o singură înregistrare sau de o singură componentă. Utilizatorul (sau un sistem automat) poate aduce, independent unul de altul:
+
+| Intrare | Exemple de forme | Ce trebuie să facă platforma |
+|---|---|---|
+| **Loguri** | MCAP ROS 2 / ROS 1 / Foxglove, înregistrări în mai multe părți, alte componente, alte senzori, versiuni diferite de firmware; ulterior rosbag2 `.db3` (conversie) | identificare automată a componentei și a versiunii (din metadate, topicuri, scheme), legare de cerințele și testele potrivite; fără nume de topicuri hardcodate |
+| **Cerințe** | YAML (`thresholds.yaml`), specificație `.docx` / PDF / Markdown, export Jira / Confluence, CSV, text liber | normalizare la schema `Requirement` (ID, „shall”, metrică, statistică, prag + unitate, fereastră, metodă de verificare, prioritate); **verificarea calității fiecărei cerințe față de STD-04** (vagă, netestabilă, compusă, fără unitate → semnalată, cu rescriere propusă); detectarea conflictelor și a duplicatelor; versionare; **aprobare umană** înainte să devină de referință |
+| **Teste** | YAML de checks, scripturi Python / pytest (de ex. suita `lumen_sw_test`), teste TypeScript, cazuri de test descrise în text | înregistrare ca `TestCase` legat de una sau mai multe cerințe; rulare izolată (sandbox) cu interfață standard: intrare = log + cerință, ieșire = `TestResult` JSON; detectarea cerințelor fără test și a testelor fără cerință; **dovada că un test prinde defectul** (rulare pe date cu defect injectat) înainte de a fi acceptat |
+
+Când una dintre intrări lipsește, platforma o **derivă** (ca în challenge: cerințe din date, teste din cerințe) și marchează clar ce e derivat și ce e încărcat. Când există și varianta încărcată, și cea derivată, le **compară**: de exemplu, o cerință din specificație pe care componenta o încalcă sistematic, sau un comportament măsurat pe care nicio cerință nu-l acoperă.
+
+Legătura dintre ele e o **matrice de trasabilitate**: cerință ↔ test ↔ log (SHA-256) ↔ rezultat ↔ issue, cu versiunea fiecăruia. Orice issue deschis trebuie să poată fi urmărit până la cerința încălcată, testul care a eșuat și momentul exact din log.
+
 ## Standardele pe care platforma TREBUIE să le respecte (din documentul challenge-ului)
 
 Tratează-le ca cerințe ale platformei. Pentru fiecare, arată în analiză **cum o garantează arhitectura** (nu doar promptul unui agent):
@@ -76,7 +90,8 @@ Livrează:
 1. o hartă a capabilităților: pentru fiecare standard STD-01…STD-11, ce acoperă StampTrace azi, unde (fișier / funcție), cum e testat, ce lipsește;
 2. ce poate fi deja **apelat ca unealtă** de un agent fără UI (funcții pure, CLI, formate JSON de ieșire) și ce e legat de browser / DOM;
 3. datorii tehnice și riscuri care blochează scalarea (memorie, format de ieșire neversionat, lipsa unui API, praguri hardcodate etc.);
-4. o listă de afirmații din documentația existentă pe care nu le-ai putut verifica în cod.
+4. o listă de afirmații din documentația existentă pe care nu le-ai putut verifica în cod;
+5. pentru fiecare dintre cele trei intrări (loguri, cerințe, teste): ce se poate încărca azi, în ce format, prin UI sau CLI, și ce se întâmplă cu ele (de ex. importul YAML de cerințe arată pragul vs. valoarea măsurată, dar nu dă PASS/FAIL de referință; testele externe nu pot fi încărcate deloc). Confirmă sau infirmă în cod.
 
 ### Etapa 2 – Fluxul de lucru al unui senior test engineer .lumen
 Descompune munca din challenge (2.1–2.7) în pași atomici. Pentru fiecare pas: intrări, ieșiri, decizii, criterii de „gata”, ce poate merge prost, ce verificare independentă există.
@@ -89,8 +104,8 @@ Propune echipa de agenți. Pornește de la lista de mai jos, dar justifică fiec
 |---|---|
 | Orchestrator / Test Lead | Primește evenimentul „log nou”, planifică, alocă, impune etapele și buget de timp / cost |
 | Recording Analyst | 2.1: inventar, ceasuri, roluri I/O, FOV-uri, anomalii |
-| Requirements Analyst | 2.2: compară cu cerințele existente (versiunea componentei), derivă cerințe noi, verifică calitatea lor (STD-04) |
-| Test Designer | Transformă cerințele în checks / YAML; propune praguri *derived* și *strict* |
+| Requirements Analyst | Ingerează cerințele încărcate (orice format) și le normalizează; verifică calitatea lor (STD-04), conflicte, duplicate; derivă cerințe noi din date unde lipsesc; compară „încărcat vs. derivat” |
+| Test Designer | Leagă testele încărcate de cerințe; generează teste doar pentru cerințele neacoperite; dovedește pe date cu defect injectat că fiecare test prinde defectul; propune praguri *derived* și *strict* |
 | Test Executor | Rulează CLI-ul determinist; nu interpretează |
 | Consistency Verifier | 2.3: estimări cu incertitudine, sensibilitate, cele mai proaste cadre |
 | Safety / User Impact Analyst | 2.5: distanțe parcurse, clasificarea cerințelor, justificarea pragurilor stricte |
@@ -101,7 +116,8 @@ Propune echipa de agenți. Pornește de la lista de mai jos, dar justifică fiec
 Pentru fiecare agent: prompt de sistem rezumat, uneltele permise (cu semnătura lor), ce **nu** are voie să facă, formatul de ieșire (schemă JSON), criteriul de acceptare, cine îi verifică rezultatul.
 Livrează și:
 - diagrama fluxului (Mermaid) de la „log primit” la „issues deschise + raport”, cu porțile de aprobare umană;
-- contractele de date dintre agenți (schemele JSON: `Inventory`, `Requirement`, `TestResult`, `Violation`, `Assumption`, `Issue`, `Question`), versionate;
+- contractele de date dintre agenți (schemele JSON: `Recording`, `Inventory`, `Requirement`, `TestCase`, `TestResult`, `Violation`, `Assumption`, `Issue`, `Question`, `TraceLink`), versionate, cu câmpul `origin: uploaded | derived | generated`;
+- interfața standard prin care rulează un test încărcat (Python, TS sau YAML): cum primește logul și cerința, cum întoarce `TestResult`, sandbox, timeout, versiune;
 - mecanismul anti-halucinație: cum se leagă fiecare cifră dintr-un text generat de un rezultat de unealtă (de ex. referințe `{{metric:id}}` rezolvate de cod, iar textul cu o cifră fără referință e respins automat);
 - deduplicarea issues: aceeași problemă în 20 de înregistrări = un issue cu 20 de apariții, nu 20 de issues.
 
@@ -110,16 +126,17 @@ Analizează și propune, cu variante și recomandare:
 1. **Ingestie:** de unde vin logurile (upload manual, ochelari de test, CI al echipei de perception, flotă de teste pe teren), declanșare (eveniment / coadă), dimensiuni (GB), procesare pe bucăți.
 2. **Execuție:** unde rulează nucleul determinist (Node în containere, joburi paralele per înregistrare / per FOV), cache al datelor decodate, cost și timp per oră de înregistrare.
 3. **Stocare și trasabilitate:** înregistrări, rezultate, versiuni de cerințe și praguri, legate de versiunea firmware / componentă (regresie între versiuni, tendințe în timp).
-4. **Cerințe ca sursă unică:** evoluția `thresholds.yaml` într-un registru de cerințe versionat, per componentă și per versiune, cu istoric de aprobări.
+4. **Registru de cerințe și de teste:** evoluția `thresholds.yaml` într-un registru versionat, per componentă și per versiune, în care cerințele și testele se încarcă (UI, CLI, API, sincronizare din Jira / Confluence), cu istoric de aprobări, diff între versiuni și matricea de trasabilitate. Ce se întâmplă cu rezultatele vechi când o cerință se schimbă.
 5. **Integrări:** bug tracker (Jira / GitHub Issues / Linear: ce folosește .lumen? întreabă), CI/CD (gate de release pe cerințele Safety-critical), notificări, StampTrace ca vizualizator pentru orice issue (deep-link la moment).
 6. **Generalitate:** alte componente decât cea din challenge, alte tipuri de mesaje, alte senzori. Ce e specific challenge-ului și trebuie parametrizat.
 7. **Securitate și conformitate:** date personale în imagini, ce trimitem la LLM, anonimizare, control acces, audit.
 
 ### Etapa 5 – Cum dovedim că agenții sunt buni (evaluare)
 1. Set de referință (*golden set*): înregistrarea sintetică cu cele 9 defecte injectate, înregistrarea reală a challenge-ului cu cele 3 issues cunoscute (`lumen-issues.json`) și înregistrări noi cu defecte injectate (gol, vârf de latență, NaN, nor deplasat, stamp nemonoton, adâncime înghețată etc.).
-2. Metrici: recall și precizie pe defecte, rata de cifre nesusținute (trebuie 0), calitatea cerințelor (checklist STD-04), calitatea issues (checklist STD-08, notată de Reviewer și de un om), duplicate, timp și cost per rulare.
-3. Prag de acceptare pentru a trece de la „agenții propun, omul aprobă” la „agenții deschid issues direct” pentru anumite clase de probleme.
-4. Regresie pentru agenți: orice schimbare de prompt / model / unealtă rulează golden set-ul în CI.
+2. Pentru intrările încărcate: un set de cerințe cu defecte de calitate plantate (vagi, fără unitate, compuse, contradictorii) și un set de teste cu defecte plantate (un test care trece mereu, unul care verifică doar sosirea mesajelor, unul legat de cerința greșită). Agenții trebuie să le semnaleze pe toate.
+3. Metrici: recall și precizie pe defecte, rata de cifre nesusținute (trebuie 0), calitatea cerințelor (checklist STD-04), calitatea issues (checklist STD-08, notată de Reviewer și de un om), duplicate, timp și cost per rulare.
+4. Prag de acceptare pentru a trece de la „agenții propun, omul aprobă” la „agenții deschid issues direct” pentru anumite clase de probleme.
+5. Regresie pentru agenți: orice schimbare de prompt / model / unealtă rulează golden set-ul în CI.
 
 ### Etapa 6 – Documentul final de analiză
 Scrie `docs/platform/ANALYSIS.md` (în engleză, limba documentelor .lumen), cu:
@@ -145,6 +162,8 @@ Fiecare recomandare are: alternativa respinsă și motivul. Fiecare cifră (efor
 - Nicio afirmație despre codul existent fără fișier / funcție citată.
 - Niciun agent fără unelte, limite, schemă de ieșire și verificator definite.
 - Granița cod determinist ↔ LLM este explicită pentru fiecare pas.
+- Logurile, cerințele și testele pot fi încărcate independent, iar pentru fiecare e clar ce se întâmplă când lipsește, când e de proastă calitate și când contrazice datele.
+- Orice issue e trasabil: cerință ↔ test ↔ log ↔ rezultat.
 - Fiecare standard STD-01…STD-11 este garantat de arhitectură, nu doar de un prompt.
 - Cerințele platformei respectă exact formatul cerut de challenge.
 - Roadmap-ul începe cu ceva util în 2–3 săptămâni, nu cu „platforma completă”.
