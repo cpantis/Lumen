@@ -60,7 +60,7 @@ DOM coupling inside `src/core/`: one download helper in `inventory.ts:124` uses 
 | Input | Can be loaded today | How | What happens | Missing for the platform |
 |---|---|---|---|---|
 | **Logs** | yes | drag & drop / file picker (app), path arguments (CLI); several files = one recording | MCAP ROS 2/ROS 1/protobuf/JSON/CBOR/msgpack/omgidl decoded; 416/416 conformance files [D]; non-MCAP → clear error [D] | No notion of *which component / firmware version* a log belongs to; no batch / queue; nothing stores results across logs |
-| **Requirements (StampTrace YAML)** | yes | app import/edit, CLI `--thresholds` | Evaluated to PASS/FAIL/N/A | Only 15 built-in `kind`s (closed `switch`); a new metric needs code. Typos in `kind` → N/A instead of an error. No quality check of the requirement text. `gap_factor` in the YAML is ignored (D3) |
+| **Requirements (StampTrace YAML)** | yes | app import/edit, CLI `--thresholds` | Evaluated to PASS/FAIL/N/A | Only 14 built-in `kind`s (closed `switch`; 15 requirements use them, IN-01 and OUT-01 share `rate_min`); a new metric needs code. Typos in `kind` → N/A instead of an error. No quality check of the requirement text. `gap_factor` in the YAML is ignored (D3) |
 | **Requirements (other formats)** | partly | Python-suite YAML via `--requirements` | Shown as threshold vs measured, never PASS/FAIL; unknown metrics "not computed here" | No import from `.docx`/PDF/Jira/CSV/free text; no normalisation to one schema |
 | **Test reports** | yes | app: import report JSON / `metrics.json` | Failures become timeline markers; metrics cross-checked within 1 % | — |
 | **Tests (executable)** | **no** | — | — | No plugin / sandbox interface to run a Python or TS test against a log; no `TestCase` entity; no requirement ↔ test link; no "does this test catch an injected fault" gate |
@@ -73,7 +73,7 @@ DOM coupling inside `src/core/`: one download helper in `inventory.ts:124` uses 
 | # | Item | Evidence | Why it matters for agents / scale |
 |---|---|---|---|
 | R1 | Output files have **no schema version** | `MetricsFile`, `TestReport` interfaces have no `version` [C] | Agents and downstream tools need stable, versioned contracts |
-| R2 | Requirement model is a closed enum of 15 `kind`s | `switch (def.kind)` in `requirements.ts:131–318` [C] | Uploaded requirements for other components will mostly be "N/A"; extending needs code changes |
+| R2 | Requirement model is a closed enum of 14 `kind`s | `switch (def.kind)` in `requirements.ts:131–318` [C] | Uploaded requirements for other components will mostly be "N/A"; extending needs code changes |
 | R3 | 2.3, 2.5, 2.6, 2.7 orchestration is in React views | `ConsistencyView.tsx`, Safety view, `bugs.tsx`, store [C] | Agents cannot run them; logic must move to `src/core` + CLI |
 | R4 | Whole analysis is in-process, in memory, single pass | `analyzeRecording` builds typed arrays per message [C] | Measured: 3.46 MB / 20 s → 3.75 s [M]. Behaviour on multi-GB, long recordings is **not measured here**; must be benchmarked before sizing workers |
 | R5 | Persistence is per browser (`localStorage`) | `src/state/actions.ts`, `features.ts` [C] | No shared history, no trend across logs or versions |
