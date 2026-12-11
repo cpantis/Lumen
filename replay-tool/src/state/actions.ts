@@ -390,6 +390,56 @@ export async function openDemo(): Promise<void> {
   }
 }
 
+/**
+ * Platform mode (Phase 2): open a recording from a link, e.g. a signed URL to the platform's
+ * storage: `#?src=<url>&sha256=<hex>&t=…&view=…`. Only https: or the app's own origin; the
+ * SHA-256 given by the platform is checked against the file actually analysed.
+ */
+export function allowedSource(src: string, base = location.href): URL | null {
+  try {
+    const u = new URL(src, base);
+    if (u.protocol === "https:" || u.origin === new URL(base).origin) return u;
+  } catch {
+    /* not a URL */
+  }
+  return null;
+}
+
+export async function openUrl(src: string, sha256?: string): Promise<void> {
+  const u = allowedSource(src);
+  if (!u) {
+    app.set({ phase: "error", error: "This link points to a recording that is not on https or on this site; it was not opened." });
+    return;
+  }
+  app.set({ phase: "loading", progress: { phase: "downloading the recording", fraction: 0 } });
+  try {
+    const res = await fetch(u.href, { credentials: "omit" });
+    if (!res.ok) throw new Error(`the recording could not be downloaded (HTTP ${res.status}); a signed link may have expired`);
+    const total = Number(res.headers.get("content-length") ?? 0);
+    const parts: Uint8Array[] = [];
+    let got = 0;
+    const reader = res.body?.getReader();
+    if (reader)
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        got += value.length;
+        if (total) app.set({ progress: { phase: "downloading the recording", fraction: got / total } });
+      }
+    const blob = reader ? new Blob(parts as BlobPart[]) : await res.blob();
+    const name = decodeURIComponent(u.pathname.split("/").pop() || "recording.mcap");
+    await openFile(new File([blob], name));
+    const a = app.get().analysis;
+    if (sha256 && a && a.sha256 && a.sha256.toLowerCase() !== sha256.toLowerCase()) {
+      closeFile();
+      app.set({ phase: "error", error: `Integrity check failed: the downloaded recording has SHA-256 ${a.sha256.slice(0, 12)}…, the link expects ${sha256.slice(0, 12)}…. It was not opened.` });
+    }
+  } catch (e) {
+    app.set({ phase: "error", error: e instanceof Error ? e.message : String(e) });
+  }
+}
+
 export function cancelLoading(): void {
   worker.reset();
   app.set({ phase: "start" });
@@ -494,6 +544,8 @@ export function setSpeed(dir: 1 | -1): void {
 
 // ---------------------------------------------------------------- URL state
 interface UrlState {
+  src?: string;
+  sha256?: string;
   t?: number;
   view?: string;
   base?: AppState["timeSource"];
@@ -505,6 +557,8 @@ export function readUrl(): UrlState {
   const h = new URLSearchParams(location.hash.replace(/^#\/?/, "").replace(/^[^?]*\?/, ""));
   const out: UrlState = {};
   if (h.has("t")) out.t = Number(h.get("t")) * 1e9;
+  if (h.has("src")) out.src = h.get("src")!;
+  if (h.has("sha256") && /^[0-9a-f]{64}$/i.test(h.get("sha256")!)) out.sha256 = h.get("sha256")!;
   if (h.has("view")) out.view = h.get("view")!;
   if (h.get("base") === "header" || h.get("base") === "log") out.base = h.get("base") as AppState["timeSource"];
   if (h.has("o")) {

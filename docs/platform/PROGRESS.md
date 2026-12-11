@@ -7,8 +7,72 @@ Plan: `ANALYSIS.md` §6. Branch: `claude/friendly-hypatia-wcfxa8`. Each phase en
 | 0a – Reliable reports and a CI gate | **done, verified** |
 | 0b – The core as a tool layer | **done, verified** |
 | 1 – One pipeline with agents | **done with the offline baseline, verified**; live-LLM run pending (needs the Q1 decision and a credential) |
-| 2 – Issues at scale | next |
-| 3 – Fleet scale | pending |
+| 2 – Issues at scale | **done with the offline baseline and the local tracker, verified**; the exit criterion on real recordings is open (needs real data, Q2, Q3) |
+| 3 – Fleet scale | next |
+
+---
+
+## Phase 2 – Issues at scale: dedup, tracker, registry
+
+### Done
+
+| Item | Change | Files |
+|---|---|---|
+| Tracker adapter | One interface: search, list, create, comment, reopen, close. `local` (one JSON file per issue, keys `LUMEN-n`) and `github:<owner/repo>` (REST; the signature and component are labels `st-sig:<16 hex>` / `st-component:<c>`, occurrences and the fingerprint are kept in a `<!-- stamptrace … -->` comment; token from `GITHUB_TOKEN`). Only the orchestrator writes to the tracker, and only after G4 | `src/platform/tracker.ts` |
+| Cross-recording reconciliation | Per cluster: **create**, **occurrence** (same signature, open issue), **regression-reopen** (closed as fixed and seen again on the fix version or later, or with no fix version), **occurrence-older-version** (seen on a version before the fix: not a regression), **suppressed** (closed as by-design / wont-fix / duplicate). The same signature twice in one run is one issue. A near match (Jaccard ≥ 0.5 on requirements + topics, same group and persistence) is never merged: it is shown to the reviewer as `possible duplicate of` | `src/platform/reconcile.ts` |
+| G4a gate tracking | Every human G4 decision is stored (`lumen.g4-decision/v1`: component, defect class, action, severity, decision, by). A gate opens per component and defect class when the Wilson lower bound of the approval rate reaches its rule: occurrences 73 cases / 0.95; new non-safety Minor/Major issues 100 cases / 0.95. Critical / Blocker and safety-relevant issues never open. `platform gates` shows the state | `reconcile.ts`, `scripts/platform.ts` |
+| Agents A4, A5, A8 | A4 consistency: estimates with bootstrap 95 % intervals (deterministic), verdict per field of view; may not say "agree" where the core's requirement fails. A5 safety: classes every requirement once; a safety requirement is always Safety-critical; strict proposals must cite a row of the impact table (time limit × walking speed) and may never be looser. A8 developer questions: at least two answer branches and why each matters, links that exist, every high-impact assumption asked, and never a question already answered for this component and version (`platform answer`) | `src/platform/agents2.ts`, `src/platform/all-agents.ts`, `config/assumptions.yaml` |
+| Requirement & test registry | Per component: seeded from YAML by a named approver, versioned, proposals as a diff (added / removed / changed fields), approval refuses a proposal whose base is no longer current (conflict), export back to YAML (round-trip equal). A run pins the version it started on; changes found at G2 become a proposal that the G2 approver approves (or that stays a proposal when G2 was automatic) | `src/platform/registry.ts`, `platform registry seed\|history\|show\|diff\|export\|approve` |
+| Per-item rejection at G4 | `approve <run> G4 --reject C3,C5`: rejected clusters are not published, and the rejection is shown on later runs for the same signature | `orchestrator.ts` |
+| Notifications | One `lumen.notification/v1` entry per gate state (run, gate, component, what to review), optional webhook (`--notify <url>`) | `orchestrator.ts` |
+| StampTrace platform mode | `#?src=<https url>&sha256=<64 hex>` opens a recording from a link (https or the same origin only), streams it with progress, then checks the SHA-256 and refuses a mismatch ("Integrity check failed") | `src/state/actions.ts`, `src/App.tsx` |
+| GS-C + evaluator | Five runs over one tracker: all faults v1.0 → three faults v1.0 → F6 closed as fixed in 1.1 and F5 as by design, all faults v1.1 → all faults v1.0 → clean recording v1.1 | `scripts/eval.ts`, `eval/results/phase2-baseline.json` |
+
+### Defects found while building it (fixed)
+
+| Found by | Defect | Fix |
+|---|---|---|
+| manual run | A4 said "agree" on a field of view while the core's consistency requirement failed there (F3) | the input carries the requirement verdict per field of view; "agree" against a FAIL is rejected |
+| manual run | The worst pair's time was shown in nanoseconds | converted to seconds in the A4 input |
+| resolver | "95 % CI" was rejected as a bare number | confidence-interval labels allowed |
+| manual run | An error from an earlier attempt stayed on the run after it resumed | cleared at the start of each step |
+
+### Effect (MEASURED, `npm run eval`, baseline agents, local tracker, `eval/results/phase2-baseline.json`)
+
+| Metric | Result | Gate |
+|---|---|---|
+| All Phase 1 metrics | unchanged (16 of 16) | |
+| GS-C first run | 9 issues created | key 9 |
+| GS-C duplicates over three later runs | 0 over 9 defects | ≤ 0.05 per defect |
+| GS-C re-injected faults | 3 occurrences | 3 |
+| GS-C fixed and by-design | F6 reopened as a regression on 1.1; F5 suppressed | 1 / 1 |
+| GS-C clean recording | 0 clusters, 0 issues | 0 |
+| Full evaluation time | 13 s | |
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `npm run typecheck` | 0 errors |
+| `npm test` | 214 passed, 8 skipped (were 203): +11 tests (reconciliation actions and versions, near matches, rejected items, Wilson bound and gate rules, GitHub adapter with an injected fetch, registry seed / propose / conflict / diff / YAML round-trip, A4 / A5 / A8 acceptance and baselines, orchestrator with tracker + registry + G4 rejection + answers not asked again) |
+| `npm run test:e2e` | 37 / 37 (+2 platform mode: link with the right hash opens the recording; wrong hash refused; foreign http source not fetched) |
+| `npm run conformance` | 416 / 416 |
+| `npm run check:english` | 0 |
+| `npm run build` | OK |
+| `npm run eval` | 21 / 21 hard metrics |
+
+### Exit criterion of the phase
+
+"On GS-C and on ≥ 1 month of real recordings, duplicates ≤ 0.05 per defect; G4a criterion measured for at least one component." **Met on GS-C.** Not met on real recordings: there are none here, and storing them centrally needs Q2. G4a is implemented and tested on synthetic decisions; measuring it needs real human G4 decisions (73 or 100 per class). The stop criterion (reviewers reject more than half of the proposed merges) can only be evaluated after that month.
+
+### Known limits
+
+- **Only the local tracker was exercised.** The GitHub adapter is tested with an injected fetch, never against a real repository (creating real issues is an outward action; Q3 decides the tracker). No Jira adapter yet.
+- No mirror of an external tool of record for requirements (needs Q3/Q5); the registry is the tool of record for now.
+- Platform mode downloads the whole file before opening it (no range requests); fine for the measured sizes, not for multi-GB recordings.
+- A8 asks questions; it does not yet propose the change set that an answer implies.
+- The golden keys and the baseline agents were still written by the same author; GS-B (real recording) is still missing.
+- Still open from Phase 1: no `platform provide` path for a human-written agent output; `Store.list` reads every artefact (an index is part of Phase 3).
 
 ---
 

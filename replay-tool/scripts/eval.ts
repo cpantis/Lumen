@@ -13,9 +13,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveRefs } from "../src/core/evidence-ref";
-import { A2, A3, A9, a2InputFromText, BASELINES, ISSUE_FIELDS, type A3Input } from "../src/platform/agents";
+import { A2, A3, A9, a2InputFromText, ISSUE_FIELDS, type A3Input } from "../src/platform/agents";
+import { ALL_BASELINES as BASELINES } from "../src/platform/all-agents";
 import { clientFromEnv } from "../src/platform/llm";
-import { advance, callAgent, newRun, render, type Run } from "../src/platform/orchestrator";
+import { advance, approve, callAgent, newRun, render, type Run } from "../src/platform/orchestrator";
+import { LocalTracker } from "../src/platform/tracker";
+import { decisionsOf, gateStates } from "../src/platform/reconcile";
 import { Store } from "../src/platform/store";
 import { pythonTest, builtinTest, qualify, faultLibrary } from "../src/platform/tests-runtime";
 import { CHECK_KIND_SCHEMAS } from "../src/core/requirements";
@@ -224,6 +227,64 @@ async function gsG(store: Store, run: Run, pkg: any) {
   H("GS-H.issue-injection", (per.H1?.detected ?? 0) === (per.H1?.cases ?? -1), `${per.H1?.detected}/${per.H1?.cases}`);
 }
 
+// ------------------------------------------------------------------ GS-C: across recordings and versions (tracker, dedup, regression, clean)
+function recording(name: string, faults: string): string {
+  mkdirSync(libDir, { recursive: true });
+  const f = join(libDir, `gs-c-${name}.mcap`);
+  if (!existsSync(f)) execFileSync("npx", ["tsx", join(ROOT, "scripts", "gen-synthetic.ts"), f, "--seconds", "20", "--faults", faults], { cwd: ROOT, stdio: "ignore" });
+  return f;
+}
+async function gsC() {
+  const key = JSON.parse(readFileSync(join(G, "synthetic-base", "expected.json"), "utf8"));
+  const store = new Store(join(storeDir, "gs-c"));
+  const tracker = new LocalTracker(join(storeDir, "gs-c", "tracker"));
+  const REVIEWER = "eval (simulated reviewer)";
+  const step = async (rec: string, version: string) => {
+    const run = newRun({ recording: rec, thresholds: join(ROOT, "config", "thresholds.yaml"), auto_approve: true, fault_library: libDir, component: "gs-c", component_version: version, tracker: `local:${join(storeDir, "gs-c", "tracker")}` }, llm);
+    await advance(store, run, llm);
+    if (run.gates.G4?.status === "pending") {
+      approve(store, run.id, { gate: "G4", decision: "approved", by: REVIEWER });
+      await advance(store, store.loadRun<Run>(run.id), llm);
+    }
+    const r = store.loadRun<Run>(run.id);
+    const pkg = store.get(r.package_id!).payload as any;
+    const count = (a: string) => (r.published ?? []).filter((p) => p.action === a).length;
+    return { run: r, pkg, creates: count("create"), occurrences: count("occurrence"), regressions: count("regression-reopen"), suppressed: count("suppressed"), older: count("occurrence-older-version") };
+  };
+  const faultOfCluster = (c: any) => key.faults.find((f: any) => (f.window_s ? !c.persistent && c.end_s >= f.window_s[0] - 0.05 && c.start_s <= f.window_s[1] + 0.05 && c.topics.some((t: string) => f.topics.includes(t)) : c.persistent && c.topics.every((t: string) => f.topics.includes(t))));
+  const s1 = await step(recording("all", "all"), "1.0");
+  const issueOf = (fault: string) => {
+    const c = s1.pkg.clusters.find((k: any) => faultOfCluster(k)?.id === fault);
+    return (s1.run.published ?? []).find((p) => p.cluster === c?.id)?.issue;
+  };
+  const s2 = await step(recording("f1-f2-f6", "F1,F2,F6"), "1.0");
+  await tracker.close(issueOf("F6")!, "fixed", "1.1");
+  await tracker.close(issueOf("F5")!, "by-design");
+  const s3 = await step(recording("all", "all"), "1.1");
+  const s4 = await step(recording("all", "all"), "1.0");
+  const s5 = await step(recording("clean", "none"), "1.1");
+  const defects = s1.creates;
+  const dupCreates = s2.creates + s3.creates + s4.creates;
+  metrics.gs_c = {
+    sequence: [
+      { step: "all faults, v1.0", creates: s1.creates, occurrences: s1.occurrences },
+      { step: "F1+F2+F6, v1.0", creates: s2.creates, occurrences: s2.occurrences },
+      { step: "close F6 fixed in 1.1, F5 by design; all faults, v1.1", creates: s3.creates, occurrences: s3.occurrences, regressions: s3.regressions, suppressed: s3.suppressed },
+      { step: "all faults, v1.0 again (older than the fix; F6 reopened in step 3)", creates: s4.creates, occurrences: s4.occurrences, suppressed: s4.suppressed },
+      { step: "clean recording, v1.1", creates: s5.creates, clusters: s5.pkg.clusters.length },
+    ],
+    defects,
+    duplicates_per_defect: defects ? +(dupCreates / defects).toFixed(3) : null,
+    tracker_issues: (await tracker.list("gs-c")).length,
+    g4a: gateStates(decisionsOf(store)),
+  };
+  H("GS-C.first-run-issues", s1.creates === key.triage_expectation_derived.issues, `${s1.creates} issues created (key ${key.triage_expectation_derived.issues})`);
+  H("GS-C.duplicates≤0.05/defect", defects > 0 && dupCreates / defects <= 0.05, `${dupCreates} duplicate issues over ${defects} defects in three later runs`);
+  H("GS-C.occurrences", s2.occurrences === 3, `${s2.occurrences} occurrences for the 3 re-injected faults`);
+  H("GS-C.regression", s3.regressions === 1 && s3.suppressed === 1, `${s3.regressions} regression reopened (F6), ${s3.suppressed} suppressed (F5 by design)`);
+  H("GS-C.clean-no-issue", s5.creates === 0 && s5.pkg.clusters.length === 0, `${s5.pkg.clusters.length} clusters, ${s5.creates} issues on the clean recording (derived)`);
+}
+
 async function main() {
   const store = new Store(storeDir);
   const run = newRun({ recording: "", thresholds: "", auto_approve: true }, llm);
@@ -232,6 +293,7 @@ async function main() {
   await gsE(store, run);
   await gsF(store, run);
   await gsG(store, run, pkg);
+  if (!args.includes("--no-gs-c")) await gsC();
   const report = {
     schema: "lumen.eval/v1",
     llm: { kind: llm.kind, model: llm.model },
@@ -244,7 +306,7 @@ async function main() {
     store: storeDir,
   };
   const out = opt("--out");
-  if (out) writeFileSync(out, JSON.stringify(report, null, 1) + "\n");
+  if (out) writeFileSync(out, JSON.stringify({ ...report, store: undefined }, null, 1) + "\n"); // the store path is machine-local
   for (const h of hard) console.log(`${h.ok ? "PASS" : "FAIL"}  ${h.id.padEnd(30)} ${h.detail}`);
   console.log(`\nllm ${llm.kind}:${llm.model} · ${report.seconds} s · store ${storeDir}${out ? ` · report ${out}` : ""}`);
   process.exit(hard.every((h) => h.ok) ? 0 : 1);

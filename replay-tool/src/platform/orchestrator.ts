@@ -27,6 +27,12 @@ import type { Analysis, Role, TopicData } from "../core/types";
 import { A1, A2, A3, A6, A7, A9, a2InputFromText, ISSUE_FIELDS, type A1Input, type A2Output, type A3Input, type A3Output, type A6Input, type A6Output, type A7Output, type A9Output, type AgentDef } from "./agents";
 import { requestKey, type LlmClient, type LlmUsage } from "./llm";
 import { Store, type Envelope } from "./store";
+import { autoPublishable, decisionsOf, gateStates, plan as planIssues, publish, type Candidate, type PlanItem, type PublishResult } from "./reconcile";
+import { trackerFromSpec, type Tracker } from "./tracker";
+import { Registry, type RequirementSet } from "./registry";
+import { A4, A5, A8, a4Input, a5Input, type A4Output, type A5Output, type A8Input, type A8Output } from "./agents2";
+import { speedOf } from "../core/evidence";
+import yaml from "js-yaml";
 import { analysisOf, builtinTest, pythonTest, qualify, runTest, type Qualification, type TestCase, type TestResult } from "./tests-runtime";
 
 const Ajv = ((AjvMod as unknown as { default?: unknown }).default ?? AjvMod) as typeof AjvMod;
@@ -41,6 +47,8 @@ export interface Gate {
   by?: string;
   at?: string;
   note?: string;
+  /** G4: clusters the reviewer refused (not published) */
+  rejected_items?: string[];
 }
 export interface AgentStep {
   agent: string;
@@ -63,6 +71,13 @@ export interface RunConfig {
   max_calls?: number;
   max_tokens?: number;
   fault_library?: string;
+  /** component under test and its version (firmware / build): scope of signatures and regressions */
+  component?: string;
+  component_version?: string;
+  /** local | local:<dir> | github:<owner/repo>; absent = no tracker (package only) */
+  tracker?: string;
+  /** webhook for gate notifications (POST JSON); absent = outbox artefact only */
+  notify_url?: string;
 }
 export interface Run {
   id: string;
@@ -74,6 +89,10 @@ export interface Run {
   steps: AgentStep[];
   log: string[];
   package_id?: string;
+  published?: PublishResult[];
+  registry_proposal?: string;
+  registry_base?: string;
+  escalations?: string[];
   usage: LlmUsage & { calls: number; ms: number };
   error?: string;
 }
@@ -83,6 +102,8 @@ export interface Approval {
   decision: "approved" | "rejected";
   by: string;
   note?: string;
+  /** G4 only: clusters not to publish */
+  reject_items?: string[];
 }
 
 class BudgetExceeded extends Error {}
@@ -92,11 +113,20 @@ export function newRun(cfg: RunConfig, llm: LlmClient): Run {
   return { id, created_at: new Date().toISOString(), status: "running", config: cfg, llm: { kind: llm.kind, model: llm.model }, gates: {}, steps: [], log: [], usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, calls: 0, ms: 0 } };
 }
 
+/** Records a developer's answer to a question of a run (A8); the question is not asked again for this component version. */
+export function answer(store: Store, runId: string, questionId: string, text: string, by: string) {
+  const run = store.loadRun<Run>(runId);
+  const pkg = run.package_id ? (store.get(run.package_id).payload as any) : null;
+  const q = pkg?.questions?.questions?.find((x: any) => x.id === questionId);
+  if (!q) throw new Error(`question ${questionId} not found in ${runId}`);
+  return store.put({ schema: "lumen.answer/v1", origin: "human", produced_by: { kind: "human", name: by, version: "1" }, inputs: [run.package_id!], context: { code_commit: "", run: runId, component: run.config.component ?? "default" }, payload: { component: run.config.component ?? "default", component_version: run.config.component_version ?? "", question: q.text, links: q.links, answer: text, by, branch: q.branches.find((b: any) => b.answer.toLowerCase().startsWith(text.toLowerCase().slice(0, 3)))?.consequence ?? null } });
+}
+
 export function approve(store: Store, runId: string, a: Approval): Run {
   const run = store.loadRun<Run>(runId);
   const g = run.gates[a.gate];
   if (!g || g.status !== "pending") throw new Error(`gate ${a.gate} of ${runId} is not waiting for a decision (${g?.status ?? "not reached"})`);
-  run.gates[a.gate] = { ...g, status: a.decision, by: a.by, at: new Date().toISOString(), note: a.note };
+  run.gates[a.gate] = { ...g, status: a.decision, by: a.by, at: new Date().toISOString(), note: a.note, ...(a.reject_items?.length ? { rejected_items: a.reject_items } : {}) };
   if (a.decision === "approved" && a.gate === "G1") store.put({ schema: "lumen.approved-contract/v1", origin: "human", produced_by: { kind: "human", name: a.by, version: "1" }, inputs: [g.subject!], context: { code_commit: "" }, payload: { subject: g.subject } });
   run.status = a.decision === "rejected" ? "rejected" : "running";
   run.log.push(`${a.gate} ${a.decision} by ${a.by}${a.note ? `: ${a.note}` : ""}`);
@@ -195,8 +225,10 @@ export interface TestsManifestEntry {
 export async function advance(store: Store, run: Run, llm: LlmClient): Promise<Run> {
   run.status = "running";
   run.steps = [];
+  delete run.error;
   try {
     await pipeline(store, run, llm);
+    if ((run.status as Run["status"]) === "waiting") await notify(store, run, run.config);
   } catch (e) {
     if (e instanceof BudgetExceeded) {
       run.status = "budget-exceeded";
@@ -215,7 +247,13 @@ async function pipeline(store: Store, run: Run, llm: LlmClient) {
   const log = (s: string) => run.log.includes(s) || run.log.push(s);
   // ---- intake + analysis
   const a = await analysisOf(c.recording);
-  const baseCfg = parseThresholds(readFileSync(c.thresholds, "utf8"));
+  const registry = new Registry(store);
+  // pinned at the first advance, so a resume sees the same base even after G2 created a new version
+  const regCur = run.registry_base ? store.get(run.registry_base) : c.component ? registry.current(c.component) : null;
+  if (regCur) run.registry_base = regCur.id;
+  const regSet = regCur ? (regCur.payload as RequirementSet) : null;
+  const baseCfg = regSet ? regSet.config : parseThresholds(readFileSync(c.thresholds, "utf8"));
+  if (regSet) log(`requirement set: registry ${regSet.component} v${regSet.version} (approved by ${regSet.approved_by})`);
   log(`analysed ${a.fileName}: ${a.topics.length} topics`);
 
   // ---- A1 contract
@@ -256,11 +294,21 @@ async function pipeline(store: Store, run: Run, llm: LlmClient) {
   const cfg: ThresholdsConfig = { ...baseCfg, requirements: [...baseCfg.requirements, ...added] };
 
   // ---- uploaded tests
-  const manifest: TestsManifestEntry[] = c.tests_manifest ? JSON.parse(readFileSync(c.tests_manifest, "utf8")) : [];
   const dir = c.tests_manifest ? resolve(c.tests_manifest, "..") : ROOT;
+  const uploadedTests: TestsManifestEntry[] = (c.tests_manifest ? (JSON.parse(readFileSync(c.tests_manifest, "utf8")) as TestsManifestEntry[]) : []).map((m) => (m.script ? { ...m, script: resolve(dir, m.script) } : m));
+  const manifest: TestsManifestEntry[] = [...(regSet?.tests ?? []), ...uploadedTests];
   const tests: TestCase[] = manifest.map((m) => (m.runtime === "python" ? pythonTest({ requirement_id: m.requirement_id, script: resolve(dir, m.script!), failure_mode: m.failure_mode!, description: m.description }) : builtinTest({ requirement_id: m.requirement_id, kind: m.kind!, select: m.select, params: m.params!, description: m.description })));
   const subject2 = idOf({ requirements: reqOut, tests: tests.map((t) => t.id) });
-  if ((reqOut || tests.length) && !gate(run, "G2", subject2, `requirement set (${added.length} accepted of ${reqOut?.requirements.length ?? 0} uploaded) and ${tests.length} uploaded tests (A2)`)) return;
+  if ((reqOut || uploadedTests.length) && !gate(run, "G2", subject2, `requirement set (${added.length} accepted of ${reqOut?.requirements.length ?? 0} uploaded) and ${uploadedTests.length} uploaded tests (A2)`)) return;
+  // the approved change becomes the next registry version (a human approval only; an evaluation run leaves a proposal)
+  if (regCur && (added.length || uploadedTests.length) && !run.registry_proposal) {
+    const prop = registry.proposeOn(regCur.id, { add: added, tests_add: uploadedTests }, `agent:A2 (run ${run.id})`, `uploaded requirements and tests, G2 of ${run.id}`);
+    run.registry_proposal = prop.id;
+    if (run.gates.G2?.status === "approved") {
+      const v = registry.approve(prop.id, run.gates.G2.by!);
+      log(`registry ${c.component} v${(v.payload as RequirementSet).version} approved by ${run.gates.G2.by}`);
+    } else log(`registry proposal ${prop.id.slice(0, 12)} left for a human (G2 was ${run.gates.G2?.status})`);
+  }
 
   // ---- qualification (fault injection) of uploaded tests and of the accepted requirements' checks
   const lib = c.fault_library ?? join(store.root, "fault-library");
@@ -293,10 +341,30 @@ async function pipeline(store: Store, run: Run, llm: LlmClient) {
     results.push({ id: tr.requirement_id, title: t.description ?? `uploaded test ${t.id}`, kind: t.failure_mode, safety: false, verification: `uploaded ${t.runtime} test ${t.id}`, rationale: "", params: {}, verdict: "FAIL", summary: `${tr.violations.length} violations`, perTopic: [], violations: tr.violations.map((v) => ({ requirement: tr.requirement_id, topic: v.topic, startNs: v.t_start_s * 1e9, endNs: v.t_end_s * 1e9, measured: NaN, limit: NaN, unit: "", message: v.message })) });
   }
   const clusters: ViolationCluster[] = clusterViolations(a, results, roles);
+
+  // ---- A4 consistency (only when the core found depth / cloud pairs) and A5 safety
+  let consistency: A4Output | null = null;
+  let a4in: ReturnType<typeof a4Input> | null = null;
+  if (a.consistency?.length) {
+    const con = results.find((r) => r.kind === "consistency_max");
+    a4in = a4Input(a.consistency, con ? { id: con.id, verdict: con.verdict, params: con.params } : null, con?.perTopic ?? []);
+    const r4 = await runAgent(A4, a4in, llm, store, run);
+    if (!r4.output) return escalate(run, "A4", r4.step);
+    consistency = r4.output;
+  }
+  const a5in = a5Input(cfg.requirements, speedOf(a));
+  const r5 = await runAgent(A5, a5in, llm, store, run);
+  if (!r5.output) return escalate(run, "A5", r5.step);
+  const safety: A5Output = r5.output;
   log(`derived: ${results.flatMap((r) => r.violations).length} violations → ${clusters.length} clusters`);
 
   // ---- A6 triage
-  const known: A6Input["known_issues"] = c.known_issues && existsSync(c.known_issues) ? JSON.parse(readFileSync(c.known_issues, "utf8")) : [];
+  const component = c.component ?? "default";
+  const tracker: Tracker | null = c.tracker ? trackerFromSpec(c.tracker, store.root) : null;
+  const known: A6Input["known_issues"] = [
+    ...(c.known_issues && existsSync(c.known_issues) ? JSON.parse(readFileSync(c.known_issues, "utf8")) : []),
+    ...(tracker ? (await tracker.list(component)).filter((i) => i.state === "open").map((i) => ({ issue_id: i.id, signature: i.signature, title: i.title })) : []),
+  ];
   const qualified = [...baseCfg.requirements.map((r) => r.id), ...[...reqQual].filter(([, q]) => q.status === "qualified").map(([id]) => id), ...testResults.map((t) => t.requirement_id)];
   const kindOf = new Map(results.map((r) => [r.id, r.kind]));
   const a6in: A6Input = {
@@ -307,7 +375,22 @@ async function pipeline(store: Store, run: Run, llm: LlmClient) {
   const r6 = await runAgent(A6, a6in, llm, store, run);
   if (!r6.output) return escalate(run, "A6", r6.step);
   const triage: A6Output = r6.output;
-  if (!gate(run, "G3", idOf(triage), `triage of ${clusters.length} clusters (A6)`)) return;
+  if (!gate(run, "G3", idOf({ triage, safety: safety.strict_proposals, consistency: consistency?.results }), `triage of ${clusters.length} clusters (A6), ${safety.strict_proposals.length} strict-threshold proposals (A5)${consistency ? `, consistency verdicts (A4)` : ""}`)) return;
+
+  // ---- A8 questions for the developers (not re-asked once answered for this component version)
+  const answered = store.list("lumen.answer/v1").map((e) => e.payload as any).filter((x) => x.component === component && x.component_version === (c.component_version ?? ""));
+  const asmFile = join(ROOT, "config", "assumptions.yaml");
+  const assumptions = existsSync(asmFile) ? ((yaml.load(readFileSync(asmFile, "utf8")) as any)?.assumptions ?? []) : [];
+  const a8in: A8Input = {
+    component,
+    component_version: c.component_version ?? "",
+    candidates: triage.decisions.filter((d) => d.question).map((d) => ({ source: `triage ${d.cluster}`, text: d.question, links: [d.cluster, ...clusters.find((k) => k.id === d.cluster)!.requirements] })),
+    assumptions,
+    answered: answered.map((x) => ({ text: x.question, links: x.links, answer: x.answer })),
+  };
+  const r8 = await runAgent(A8, a8in, llm, store, run);
+  if (!r8.output) return escalate(run, "A8", r8.step);
+  const questions: A8Output = r8.output;
 
   // ---- issues: A7 write, A9 review, retry A7 with the review findings
   const issues: any[] = [];
@@ -342,23 +425,87 @@ async function pipeline(store: Store, run: Run, llm: LlmClient) {
     const ready = !!issue && review?.verdict === "accept";
     issues.push({ ...entry, status: ready ? "ready" : "escalated", issue, rendered: issue ? render(issue, draft) : null, review, rounds, draft, deep_link: draft.deep_link, safety: k.safety });
   }
+  // ---- tracker plan (computed before G4: the reviewer sees what will be written)
+  const pkgBase = () => ({ contract, reqOut, coverage, quals: [...quals.values(), ...reqQual.values()], testResults, clusters, triage, issues, safety, consistency, questions, a8_input: a8in, a4_input: a4in, a5_input: a5in });
+  let items: PlanItem[] = [];
+  if (tracker) {
+    const kindsOf = (k: ViolationCluster) => [...new Set(k.requirements.map((r) => kindOf.get(r) ?? "?"))].sort().join("+");
+    const cands: Candidate[] = issues
+      .filter((x) => x.status === "ready" || x.status === "occurrence")
+      .map((x) => {
+        const k = clusters.find((y) => y.id === x.cluster)!;
+        return {
+          cluster: k.id,
+          signature: k.signature,
+          defect_class: kindsOf(k),
+          severity: x.issue?.severity ?? "",
+          safety: k.safety,
+          title: x.rendered?.title ?? known.find((i) => i.issue_id === x.of)?.title ?? k.id,
+          body: x.rendered ? issueBody(x.rendered, x.deep_link) : "",
+          fingerprint: { group: k.group, persistent: k.persistent, requirements: k.requirements, topics: k.topics },
+          occurrence: { recording_sha256: a.sha256, recording: a.fileName, run: run.id, component_version: c.component_version ?? "", window: { start_s: k.start_s, end_s: k.end_s, persistent: k.persistent }, at: new Date().toISOString() },
+        };
+      });
+    items = await planIssues(cands, tracker, component, c.component_version ?? "");
+    const refused = decisionsOf(store).filter((d) => d.component === component && d.decision === "rejected");
+    for (const it of items) {
+      const r = refused.find((d) => d.signature === it.signature);
+      if (r && it.action === "create") it.reason += `; the same signature was rejected at G4 by ${r.by} in ${r.run}`;
+    }
+  }
+  const states = gateStates(decisionsOf(store));
+  const human = tracker ? items.filter((it) => !autoPublishable(it, states, component)) : issues;
   const critical = issues.some((x) => x.issue && ["Critical", "Blocker"].includes(x.issue.severity));
-  const subject4 = idOf(issues.map((x) => [x.cluster, x.status, x.issue]));
-  if (critical && run.config.auto_approve && !run.gates.G4?.by?.startsWith("auto")) {
+  const subject4 = idOf({ issues: issues.map((x) => [x.cluster, x.status, x.issue]), plan: items.map((i) => [i.cluster, i.action, i.target]) });
+  const what = tracker
+    ? `${items.filter((i) => i.action === "create").length} new issues, ${items.filter((i) => i.action === "occurrence").length} occurrences, ${items.filter((i) => i.action === "regression-reopen").length} regressions, ${items.filter((i) => i.action === "suppressed").length} suppressed; ${items.length - human.length} auto-publishable (G4a open); ${issues.filter((x) => x.status === "escalated").length} escalated`
+    : `${issues.filter((x) => x.status === "ready").length} issues ready to open, ${issues.filter((x) => x.status === "escalated").length} escalated`;
+  let passed: boolean;
+  if (tracker && !human.length && !issues.some((x) => x.status === "escalated")) passed = gate(run, "G4", subject4, what, "every item is covered by an open G4a gate");
+  else if (critical && run.config.auto_approve) {
     // never auto-approved: a human decides Critical / Blocker
     const g = run.gates.G4;
-    if (!(g && g.subject === subject4 && g.status === "approved")) {
-      run.gates.G4 = { status: "pending", subject: subject4, what: "issues incl. Critical/Blocker (never auto-approved)" };
+    passed = !!(g && g.subject === subject4 && g.status === "approved");
+    if (!passed) {
+      run.gates.G4 = { status: "pending", subject: subject4, what: `${what} · incl. Critical/Blocker (never auto-approved)` };
       run.status = "waiting";
-      savePackage(store, run, a, { contract, reqOut, coverage, quals: [...quals.values(), ...reqQual.values()], testResults, clusters, triage, issues });
-      return;
     }
-  } else if (!gate(run, "G4", subject4, `${issues.filter((x) => x.status === "ready").length} issues ready to open, ${issues.filter((x) => x.status === "escalated").length} escalated`)) {
-    savePackage(store, run, a, { contract, reqOut, coverage, quals: [...quals.values(), ...reqQual.values()], testResults, clusters, triage, issues });
-    return;
+  } else passed = gate(run, "G4", subject4, what);
+  savePackage(store, run, a, { ...pkgBase(), plan: items, component, component_version: c.component_version ?? "" });
+  if (!passed) return;
+  // ---- publish (once), record the human decisions as G4a evidence
+  if (tracker && !run.published) {
+    const g = run.gates.G4!;
+    const rejected = new Set(g.rejected_items ?? []);
+    run.published = await publish(items, tracker, component, rejected);
+    if (g.status === "approved")
+      for (const it of human as PlanItem[])
+        store.put({ schema: "lumen.g4-decision/v1", origin: "human", produced_by: { kind: "human", name: g.by ?? "", version: "1" }, inputs: [], context: { code_commit: "", run: run.id, component }, payload: { component, defect_class: it.defect_class, action: it.action, severity: it.severity, safety: it.safety, decision: rejected.has(it.cluster) ? "rejected" : "approved", by: g.by ?? "", run: run.id, cluster: it.cluster, signature: it.signature } });
+    run.log.push(`published: ${run.published.map((p) => `${p.cluster} ${p.action}${p.issue ? ` ${p.issue}` : ""}`).join(", ")}`);
   }
-  savePackage(store, run, a, { contract, reqOut, coverage, quals: [...quals.values(), ...reqQual.values()], testResults, clusters, triage, issues });
   run.status = "done";
+}
+
+function issueBody(r: Record<string, string>, link: string): string {
+  return [r.summary, "", `**Expected:** ${r.expected}`, `**Actual:** ${r.actual}`, `**${r.impact}**`, `**Severity:** ${r.severity} – ${r.severity_rationale}`, "", "**Steps to reproduce**", r.steps, "", `[Open in StampTrace](${link})`, "", "_Written by the StampTrace platform; numbers come from referenced measurements; approved at gate G4._"].join("\n");
+}
+
+async function notify(store: Store, run: Run, c: RunConfig) {
+  const pending = Object.entries(run.gates).find(([, g]) => g!.status === "pending");
+  if (!pending && run.status !== "waiting") return;
+  const body = { run: run.id, status: run.status, gate: pending?.[0] ?? null, what: pending?.[1]?.what ?? run.log[run.log.length - 1], component: c.component ?? "default" };
+  const key = idOf(body);
+  if (store.list("lumen.notification/v1").some((e) => (e.payload as any).key === key)) return; // once per gate state
+  let delivered = "outbox";
+  if (c.notify_url) {
+    try {
+      const r = await fetch(c.notify_url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      delivered = r.ok ? "webhook" : `webhook failed: ${r.status}`;
+    } catch (e) {
+      delivered = `webhook failed: ${(e as Error).message}`;
+    }
+  }
+  store.put({ schema: "lumen.notification/v1", origin: "generated", produced_by: { kind: "tool", name: "orchestrator", version: "1" }, inputs: [], context: { code_commit: "", run: run.id }, payload: { key, ...body, delivered } });
 }
 
 function cached<T>(store: Store, schema: string, key: string, make: () => Promise<T>): Promise<T> {
@@ -371,6 +518,7 @@ function cached<T>(store: Store, schema: string, key: string, make: () => Promis
 }
 
 function escalate(run: Run, agent: string, step: AgentStep) {
+  run.escalations = [...(run.escalations ?? []).filter((e) => e !== agent), agent];
   run.status = "waiting";
   run.log.push(`${agent} ${step.status} after ${step.attempts} attempts: ${step.errors.slice(0, 5).join(" | ")} → a human takes over this step`);
 }

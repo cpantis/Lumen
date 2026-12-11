@@ -7,18 +7,29 @@
  *   npm run platform -- approve <run-id> <G1|G2|G3|G4> --by <name> [--note text]
  *   npm run platform -- reject  <run-id> <G1|G2|G3|G4> --by <name> [--note text]
  *   npm run platform -- resume <run-id>
+ *   npm run platform -- answer <run-id> <Q1> --answer "<text>" --by <name>   (not asked again for this component version)
+ *   npm run platform -- gates                       (G4a: evidence per component and defect class)
+ *   npm run platform -- tracker close <issue> --resolution fixed|by-design|wont-fix [--fixed-in 1.2]   (local tracker)
+ *   npm run platform -- registry seed <component> [--thresholds f.yaml] --by <name>
+ *   npm run platform -- registry history|show <component> · diff <component> <v1> <v2> · export <component> [--out f.yaml]
+ *   npm run platform -- registry approve <proposal-id> --by <name>
+ *   run options: --component <name> --version <component version> --tracker local|local:<dir>|github:<owner/repo> --notify <url>
+ *   approve G4 options: --reject C3,C5   (those clusters are not published; recorded as G4a evidence)
  *   npm run platform -- show <run-id> [--md out.md]
  *
  * LLM: STAMPTRACE_LLM = baseline (default, no model) | anthropic | replay:<cassette> | record:<cassette>.
  * --auto-approve is for evaluation runs only; it is recorded in the run and never applies to
  * Critical / Blocker issues.
  */
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { BASELINES } from "../src/platform/agents";
+import { ALL_BASELINES as BASELINES } from "../src/platform/all-agents";
 import { clientFromEnv } from "../src/platform/llm";
-import { advance, approve, newRun, type GateId, type Run } from "../src/platform/orchestrator";
+import { advance, answer, approve, newRun, type GateId, type Run } from "../src/platform/orchestrator";
 import { Store } from "../src/platform/store";
+import { decisionsOf, gateStates } from "../src/platform/reconcile";
+import { trackerFromSpec } from "../src/platform/tracker";
+import { diffSets, exportYaml, Registry, type RequirementSet } from "../src/platform/registry";
 import { renderMarkdown } from "../src/platform/package-md";
 import "./node-source";
 
@@ -41,6 +52,7 @@ function summary(run: Run) {
   const pending = Object.entries(run.gates).find(([, g]) => g!.status === "pending");
   if (pending) console.log(`\nWaiting for ${pending[0]}: ${pending[1]!.what}\n  review: npm run platform -- show ${run.id}\n  then:   npm run platform -- approve ${run.id} ${pending[0]} --by <name>`);
   if (run.package_id) console.log(`  package ${run.package_id}`);
+  for (const p of run.published ?? []) console.log(`  published ${p.cluster} → ${p.action}${p.issue ? ` ${p.issue}` : ""}`);
 }
 
 async function main() {
@@ -55,6 +67,10 @@ async function main() {
         known_issues: opt("--known-issues") ? resolve(opt("--known-issues")) : undefined,
         auto_approve: args.includes("--auto-approve"),
         max_calls: Number(opt("--max-calls", "80")),
+        component: opt("--component") || undefined,
+        component_version: opt("--version") || undefined,
+        tracker: opt("--tracker") || undefined,
+        notify_url: opt("--notify") || undefined,
       },
       llm,
     );
@@ -64,11 +80,51 @@ async function main() {
   } else if (cmd === "approve" || cmd === "reject") {
     const by = opt("--by");
     if (!by) throw new Error("--by <name> is required: an approval is a named human decision");
-    const run = approve(store, a1, { gate: a2 as GateId, decision: cmd === "approve" ? "approved" : "rejected", by, note: opt("--note") || undefined });
+    const run = approve(store, a1, { gate: a2 as GateId, decision: cmd === "approve" ? "approved" : "rejected", by, note: opt("--note") || undefined, reject_items: opt("--reject") ? opt("--reject").split(",") : undefined });
     console.log(`${a2} ${run.gates[a2 as GateId]!.status}. Continue with: npm run platform -- resume ${a1}`);
   } else if (cmd === "status") {
     if (a1) summary(store.loadRun<Run>(a1));
     else for (const id of store.listRuns()) summary(store.loadRun<Run>(id));
+  } else if (cmd === "answer") {
+    const by = opt("--by");
+    if (!by || !opt("--answer")) throw new Error("--answer <text> and --by <name> are required");
+    const e = answer(store, a1, a2, opt("--answer"), by);
+    console.log(`answer recorded (${e.id.slice(0, 12)})${(e.payload as any).branch ? `; consequence: ${(e.payload as any).branch}` : ""}`);
+  } else if (cmd === "gates") {
+    const st = gateStates(decisionsOf(store));
+    if (!st.length) console.log("no G4 decisions recorded yet");
+    for (const g of st) console.log(`${g.open ? "OPEN  " : "closed"} ${g.component} · ${g.defect_class} · ${g.rule}: ${g.approved}/${g.cases} approved, Wilson lower bound ${(g.lower_bound * 100).toFixed(1)} %`);
+  } else if (cmd === "tracker" && a1 === "close") {
+    const t = trackerFromSpec(opt("--tracker", "local"), store.root);
+    await t.close(a2, opt("--resolution", "fixed") as any, opt("--fixed-in") || undefined);
+    console.log(`${a2} closed as ${opt("--resolution", "fixed")}${opt("--fixed-in") ? ` in ${opt("--fixed-in")}` : ""}`);
+  } else if (cmd === "registry") {
+    const reg = new Registry(store);
+    const by = opt("--by");
+    if (a1 === "seed") {
+      const e = reg.seed(a2, readFileSync(resolve(opt("--thresholds", "config/thresholds.yaml")), "utf8"), by);
+      console.log(`${a2} v1 seeded (${(e.payload as RequirementSet).config.requirements.length} requirements), approved by ${by}`);
+    } else if (a1 === "history" || a1 === "show") {
+      for (const e of reg.history(a2)) {
+        const p = e.payload as RequirementSet;
+        console.log(`v${p.version}  ${p.approved_at}  ${p.approved_by.padEnd(12)} ${p.config.requirements.length} requirements, ${p.tests.length} tests · ${p.note}`);
+      }
+      const pending = store.list("lumen.requirement-proposal/v1").filter((e) => (e.payload as any).component === a2 && !reg.history(a2).some((v) => v.inputs.includes(e.id)));
+      for (const e of pending) console.log(`proposal ${e.id.slice(0, 16)} on v${(e.payload as any).base_version} by ${(e.payload as any).proposed_by}: ${JSON.stringify((e.payload as any).diff)}`);
+    } else if (a1 === "diff") {
+      console.log(JSON.stringify(diffSets(reg.get(a2, Number(args[3])), reg.get(a2, Number(args[4]))), null, 2));
+    } else if (a1 === "export") {
+      const cur = reg.current(a2);
+      if (!cur) throw new Error(`${a2} has no registry`);
+      const y = exportYaml(cur.payload as RequirementSet);
+      if (opt("--out")) writeFileSync(opt("--out"), y);
+      else console.log(y);
+    } else if (a1 === "approve") {
+      const id = store.list("lumen.requirement-proposal/v1").find((e) => e.id.startsWith(a2))?.id;
+      if (!id) throw new Error(`proposal ${a2} not found`);
+      const v = reg.approve(id, by);
+      console.log(`${(v.payload as RequirementSet).component} v${(v.payload as RequirementSet).version} approved by ${by}`);
+    } else throw new Error("registry seed | history | diff | export | approve");
   } else if (cmd === "show") {
     const run = store.loadRun<Run>(a1);
     if (!run.package_id) throw new Error("no package yet");
