@@ -13,6 +13,8 @@ export interface MetricsFile {
   tool: string;
   file: string;
   sha256: string;
+  /** 2.3 cloud ↔ depth consistency per FOV (absent when not computed) */
+  consistency?: Array<Record<string, unknown>>;
   duration_s: number;
   topics: Record<
     string,
@@ -95,7 +97,22 @@ export function buildMetrics(a: Analysis, tool: string, triggerOverrides: Record
       longest_stall_s: o.stall?.missedFrames ? r6(o.stall.durationNs / 1e9) : null,
     };
   }
-  return { tool, file: a.fileName, sha256: a.sha256, duration_s: r6(a.durationNs / 1e9), topics, edges, outputs, longest_stall_s: par.longestStall ? r6(par.longestStall.durationNs / 1e9) : null };
+  const consistency = a.consistency?.map((f) => {
+    const med = f.samples.map((x) => x.medianRelError).filter(Number.isFinite).sort((x, y) => x - y);
+    return {
+      fov: f.fov,
+      cloud: f.cloud,
+      depth: f.depth,
+      calibration_source: f.calibration.source,
+      calibration_note: f.calibration.note ?? "",
+      pairs_checked: f.samples.length,
+      pairs_available: f.pairsAvailable,
+      median_rel_error_p50: med.length ? r6(med[Math.floor(med.length / 2)]) : null,
+      median_rel_error_max: med.length ? r6(med[med.length - 1]) : null,
+      samples: f.samples.map((x) => ({ t_s: r6(x.t / 1e9), stamp_s: r6(x.stamp / 1e9), median_rel_error: Number.isFinite(x.medianRelError) ? r6(x.medianRelError) : null, in_image_ratio: r6(x.inImageRatio), compared: x.compared })),
+    };
+  });
+  return { tool, file: a.fileName, sha256: a.sha256, duration_s: r6(a.durationNs / 1e9), topics, edges, outputs, longest_stall_s: par.longestStall ? r6(par.longestStall.durationNs / 1e9) : null, ...(consistency ? { consistency } : {}) };
 }
 
 export interface CrossCheckRow {

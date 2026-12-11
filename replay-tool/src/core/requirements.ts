@@ -100,6 +100,7 @@ export const CHECK_KINDS: Record<string, readonly string[]> = {
   stamp_monotonic: ["allow_duplicates"],
   clock_offset_max: ["p95_ms"],
   fov_sync: ["min_complete_ratio", "max_spread_ms"],
+  consistency_max: ["max_median_rel_error", "max_ratio"],
 };
 
 const TOP_KEYS = new Set(["version", "plausible_ranges", "assumptions", "requirements"]);
@@ -425,6 +426,51 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
       }
       break;
     }
+    case "consistency_max": {
+      const lim = num(p.max_median_rel_error);
+      const maxR = num(p.max_ratio);
+      const names = new Set(topics.map((t) => t.topic));
+      if (!a.consistency) {
+        perTopic.push({ topic: "(consistency)", verdict: "N/A", measured: NaN, limit: lim, unit: "relative depth error", note: "cloud ↔ depth consistency was not computed for this analysis (the CLI computes it unless --no-consistency)" });
+        break;
+      }
+      for (const f of a.consistency.filter((x) => names.has(x.cloud))) {
+        const ss = f.samples;
+        if (!ss.length) {
+          perTopic.push({ topic: f.cloud, verdict: "N/A", measured: NaN, limit: lim, unit: "relative depth error", note: `no cloud/depth pair shares a header.stamp (${f.fov})` });
+          continue;
+        }
+        // a pair with no comparable point (empty cloud, nothing projects into the image) is not
+        // evidence of disagreement: it is reported by the content checks, here only counted
+        const comparable = (k: number) => ss[k].compared > 0 && Number.isFinite(ss[k].medianRelError);
+        const bad = (k: number) => comparable(k) && ss[k].medianRelError > lim;
+        let nBad = 0;
+        let nComp = 0;
+        let worst = 0;
+        for (let k = 0; k < ss.length; k++) {
+          if (!comparable(k)) continue;
+          nComp++;
+          if (bad(k)) nBad++;
+          worst = Math.max(worst, ss[k].medianRelError);
+        }
+        if (!nComp) {
+          perTopic.push({ topic: f.cloud, verdict: "N/A", measured: NaN, limit: lim, unit: "relative depth error", note: `no pair has a cloud point that projects into the depth image (${f.fov}); check the calibration` });
+          continue;
+        }
+        const ratio = nBad / nComp;
+        if (ratio > maxR)
+          for (let k = 0; k < ss.length; k++) {
+            if (!bad(k)) continue;
+            let j = k;
+            while (j + 1 < ss.length && bad(j + 1)) j++;
+            const w = Math.max(...ss.slice(k, j + 1).map((x) => x.medianRelError));
+            V(f.cloud, ss[k].t, ss[j].t, w, lim, "relative depth error", `${j - k + 1} cloud/depth pairs disagree, worst median ${(w * 100).toFixed(1)}% (limit ${(lim * 100).toFixed(1)}%) vs ${f.depth}`);
+            k = j;
+          }
+        perTopic.push({ topic: f.cloud, verdict: ratio <= maxR ? "PASS" : "FAIL", measured: ratio, limit: maxR, unit: "ratio of pairs", note: `${nBad} of ${nComp} comparable pairs over ${(lim * 100).toFixed(1)}%, worst median ${(worst * 100).toFixed(1)}%${nComp < ss.length ? `; ${ss.length - nComp} pairs without a comparable point` : ""}; calibration: ${f.calibration.source}` });
+      }
+      break;
+    }
     default:
       // parseThresholds rejects unknown kinds; reaching this means a config built in code
       throw new Error(`Unknown requirement kind \`${def.kind}\` in ${def.id} (known: ${Object.keys(CHECK_KINDS).join(", ")})`);
@@ -437,7 +483,7 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
   const failed = evaluated.filter((t) => t.verdict === "FAIL").length;
   const summary =
     verdict === "N/A"
-      ? "No topic matches the selector — the requirement cannot be verified from the recording."
+      ? perTopic.find((t) => t.note)?.note ?? "No topic matches the selector — the requirement cannot be verified from the recording."
       : `${evaluated.length - failed}/${evaluated.length} PASS, ${violations.length} violations located in time`;
   return { verdict, summary, perTopic, violations };
 }
@@ -641,6 +687,12 @@ export function regenerateDerived(a: Analysis, cfg: ThresholdsConfig, roles: Eff
       case "drop_max":
         if (edges.length) d.max_ratio = +Math.min(1, Math.max(...edges.map((e) => e.dropRatio)) * 1.2 + 0.01).toFixed(3);
         break;
+      case "consistency_max": {
+        // 3 × the 99th percentile of today's per-pair median error, never below 1 %
+        const meds = (a.consistency ?? []).filter((f) => names.has(f.cloud)).flatMap((f) => f.samples.filter((x) => x.compared > 0 && Number.isFinite(x.medianRelError)).map((x) => x.medianRelError)).sort((x, y) => x - y);
+        if (meds.length) d.max_median_rel_error = +Math.max(0.01, meds[Math.floor((meds.length - 1) * 0.99)] * 3).toFixed(3);
+        break;
+      }
       case "clock_offset_max": {
         const v = Math.max(...ts.filter((t) => t.clock).map((t) => t.clock!.offsetSummary.p95));
         if (Number.isFinite(v)) d.p95_ms = Math.ceil((v / NS_PER_MS) * 1.2);

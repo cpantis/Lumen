@@ -135,6 +135,8 @@ export interface Analysis {
   topics: TopicData[];
   edges: CausalEdge[];
   fovGroups: FovGroup[];
+  /** 2.3 cloud ↔ depth consistency per FOV, when computed (CLI: always, unless --no-consistency) */
+  consistency?: import("./consistency").FovConsistency[];
   motion: MotionEstimate;
   metadata: Array<{ name: string; data: Record<string, string> }>;
   warnings: string[];

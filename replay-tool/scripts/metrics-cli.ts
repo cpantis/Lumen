@@ -3,7 +3,7 @@
  *
  *   npm run metrics -- recording.mcap [part2.mcap …] [--out out/] [--thresholds config/thresholds.yaml]
  *                      [--requirements python_project/requirements.yaml] [--junit out/junit.xml]
- *                      [--gate derived|derived-safety|strict-safety|none]
+ *                      [--gate derived|derived-safety|strict-safety|none] [--no-consistency]
  *
  * Several files = consecutive parts of one recording (merged by log time).
  * Writes versioned artefacts (each with `schema`, `provenance` and a content `id` that does
@@ -13,6 +13,8 @@
  *   report-strict.json   lumen.report/v1
  *   requirements-vs-stamptrace.json  with --requirements (informational, no PASS/FAIL of record)
  *   junit.xml            with --junit (both profiles)
+ * Cloud ↔ depth consistency (2.3) is computed for every FOV with both outputs (all stamp
+ * pairs, one streaming pass) and checked by REQ-CON-01; --no-consistency skips it (N/A).
  * Exit code (the CI gate):
  *   --gate derived (default)   1 when any derived requirement fails
  *   --gate derived-safety      1 when a safety-critical derived requirement fails (merge gate)
@@ -28,10 +30,11 @@ import { toJUnit } from "../src/core/junit";
 import { buildMetrics } from "../src/core/metrics";
 import { computeParity } from "../src/core/parity";
 import { seal, type Provenance } from "../src/core/provenance";
-import { evaluate, parseThresholds, toReport, type RequirementResult, type TestReport } from "../src/core/requirements";
+import { computeConsistencyStreaming } from "../src/core/consistency";
+import { autoRoles, evaluate, parseThresholds, toReport, type RequirementResult, type TestReport } from "../src/core/requirements";
 import { evaluatePyRequirements, parsePyRequirements } from "../src/core/pyreq";
 import { sha256Hex } from "../src/core/sha256";
-import { nodeSource } from "./node-source";
+import { NATIVE_ZSTD, nodeSource } from "./node-source";
 
 const args = process.argv.slice(2);
 const VALUE_FLAGS = new Set(["--out", "--thresholds", "--requirements", "--junit", "--gate"]);
@@ -75,11 +78,12 @@ const provenance: Provenance = {
   ...(dirty !== undefined ? { code_dirty: dirty } : {}),
   thresholds_sha256: sha256Hex(new TextEncoder().encode(thresholdsText)),
   thresholds_file: thresholdsFile,
-  runtime: `node ${process.version}`,
+  runtime: `node ${process.version}${NATIVE_ZSTD ? " (native zstd)" : ""}`,
   core_libraries: LIBRARY,
 };
 
-const { analysis } = await analyzeRecording(files.map(nodeSource), { ranges: cfg.plausible_ranges });
+const { analysis, opened } = await analyzeRecording(files.map(nodeSource), { ranges: cfg.plausible_ranges });
+if (!args.includes("--no-consistency")) analysis.consistency = await computeConsistencyStreaming(opened, analysis, autoRoles);
 mkdirSync(outDir, { recursive: true });
 const write = (name: string, obj: unknown) => writeFileSync(join(outDir, name), JSON.stringify(obj, null, 2) + "\n");
 

@@ -9,7 +9,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { analyzeRecording } from "../../src/core/analyze";
-import { evaluate, parseThresholds, type RequirementResult, type Violation } from "../../src/core/requirements";
+import { computeConsistencyStreaming } from "../../src/core/consistency";
+import { autoRoles, evaluate, parseThresholds, type RequirementResult, type Violation } from "../../src/core/requirements";
 import type { Analysis } from "../../src/core/types";
 import { nodeSource } from "../../scripts/node-source";
 
@@ -22,7 +23,9 @@ const res: Record<"derived" | "strict", RequirementResult[]> = { derived: [], st
 
 beforeAll(async () => {
   execFileSync("npx", ["tsx", "scripts/gen-synthetic.ts", FILE, ...key.recording.args], { stdio: "ignore" });
-  a = (await analyzeRecording(nodeSource(FILE))).analysis;
+  const r = await analyzeRecording(nodeSource(FILE));
+  a = r.analysis;
+  a.consistency = await computeConsistencyStreaming(r.opened, a, autoRoles);
   res.derived = evaluate(a, cfg, "derived");
   res.strict = evaluate(a, cfg, "strict");
 }, 60_000);
@@ -84,6 +87,6 @@ describe("thresholds file validation", () => {
     expect(() => parseThresholds(base.replace("version: 1\n", "version: 1\ngap_factor: 2\n"))).toThrow(/gap_factor/);
   });
   it("accepts the shipped file", () => {
-    expect(parseThresholds(base).requirements.length).toBe(15);
+    expect(parseThresholds(base).requirements.length).toBe(16);
   });
 });

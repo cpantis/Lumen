@@ -4,6 +4,8 @@
  * individual decoded messages on demand (LRU cache + prefetch of the next frames),
  * and numeric field series for the generic plot panel. The UI thread never decodes.
  */
+import { computeConsistencyStreaming } from "../core/consistency";
+import { autoRoles } from "../core/requirements";
 import { analyzeRecording, iterateAll, readBlock, type OpenedRecording, type PartRef } from "../core/analyze";
 import { makeDecoder, shortType, type Decoder } from "../core/decode";
 import { classMapClasses, imageToRgba, type RosImage } from "../core/image";
@@ -319,7 +321,14 @@ self.onmessage = async (ev: MessageEvent<Request>) => {
         );
         opened = res.opened;
         analysis = res.analysis;
-        post({ id: req.id, op: "opened", analysis: res.analysis });
+        // 2.3 consistency, same core function and same answer as the CLI (automatic roles)
+        post({ id: req.id, op: "progress", phase: "cloud ↔ depth consistency (2.3)", fraction: 0 });
+        try {
+          analysis.consistency = await computeConsistencyStreaming(opened, analysis, autoRoles);
+        } catch (err) {
+          analysis.warnings = [...(analysis.warnings ?? []), `cloud ↔ depth consistency could not be computed: ${err instanceof Error ? err.message : String(err)}`];
+        }
+        post({ id: req.id, op: "opened", analysis });
         break;
       }
       case "get": {
