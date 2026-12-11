@@ -94,7 +94,10 @@ DOM coupling inside `src/core/`: one download helper in `inventory.ts:124` uses 
 | D4 | Unknown requirement `kind` returns N/A with a summary, not an error | `requirements.ts:316` [C] | With uploaded requirements, a typo silently removes a check |
 | D5 | README test counts stale: "49 unit / 16 e2e" | README table [D] vs 130 unit [M] and 35 e2e calls [counted] | Documentation drift (STD-11) |
 
-D1, D3 and D4 are small and fixable independently of the platform work.
+| D6 | `/component/status` (1 Hz status topic) is inferred as an **output** and fails REQ-OUT-01 and REQ-OUT-02 | added in Stage 5: 20 of 42 derived violations on the synthetic recording (`05_evaluation.md` §1.2) [M] | Role inference / selector issue; half of the derived report is noise from one topic |
+| D7 | REQ-DROP-01 counts the same skipped frame once per input sharing its stamp (`image_raw` and `camera_info`) | added in Stage 5: burst drop F2 → 4 violations for 1 defect [M] | Duplicate evidence; dedup in the check or in clustering |
+
+D1, D3 and D4 are small and fixable independently of the platform work; D6 and D7 were found when the injected faults were mapped to violations in Stage 5.
 
 ---
 
