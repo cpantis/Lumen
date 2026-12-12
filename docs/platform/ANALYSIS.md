@@ -1,5 +1,7 @@
 # StampTrace → a multi-agent test platform for .lumen
 
+> **Point-in-time document.** Written before the implementation, on commit `c0f2ffe`; every figure here was measured on that code (re-checked in review track E: 130 unit tests; 42 derived / 78 strict violations, 22 / 42 explained). Defects listed here are fixed. Current state: `PROGRESS.md` (phases 0a–3) and `../review/REVIEW.md`.
+
 **Analysis and decision document** · v1.0 · 2026-12-11 · Author: Calin Pantis
 
 | Supporting documents | Content |

@@ -52,7 +52,10 @@ const opt = (k: string, d = "") => {
 };
 const store = new Store(resolve(opt("--store", ".stamptrace-store")));
 const llm = clientFromEnv(BASELINES);
-const [cmd, a1, a2] = args;
+// positional arguments: everything that is not a flag or a flag's value
+const BOOLEAN_FLAGS = new Set(["--auto-approve", "--simulate-reviewer"]);
+const positional = args.filter((x, i) => !x.startsWith("--") && !(i > 0 && args[i - 1].startsWith("--") && !BOOLEAN_FLAGS.has(args[i - 1])));
+const [cmd, a1, a2] = positional;
 
 function summary(run: Run) {
   console.log(`${run.id}  ${run.status.toUpperCase()}  llm ${run.llm.kind}:${run.llm.model}`);
@@ -65,6 +68,18 @@ function summary(run: Run) {
   if (pending) console.log(`\nWaiting for ${pending[0]}: ${pending[1]!.what}\n  review: npm run platform -- show ${run.id}\n  then:   npm run platform -- approve ${run.id} ${pending[0]} --by <name>`);
   if (run.package_id) console.log(`  package ${run.package_id}`);
   for (const p of run.published ?? []) console.log(`  published ${p.cluster} → ${p.action}${p.issue ? ` ${p.issue}` : ""}`);
+}
+
+function gateReview(run: Run): string {
+  const pending = Object.entries(run.gates).find(([, g]) => g!.status === "pending");
+  const out = [`# ${run.id} · ${run.status}`, "", pending ? `Waiting for **${pending[0]}**: ${pending[1]!.what}` : "No gate is waiting.", ""];
+  for (const [g, s] of Object.entries(run.gates)) out.push(`- ${g} ${s!.status}${s!.by ? ` · ${s!.by}` : ""}: ${s!.what}`);
+  out.push("", "## Log", "", ...run.log.map((l) => `- ${l}`));
+  for (const s of run.steps) {
+    if (!s.output_id) continue;
+    out.push("", `## ${s.agent} (${s.status})`, "", "```json", JSON.stringify(store.get(s.output_id).payload, null, 2), "```");
+  }
+  return out.join("\n") + "\n";
 }
 
 async function main() {
@@ -124,7 +139,7 @@ async function main() {
       const pending = store.list("lumen.requirement-proposal/v1").filter((e) => (e.payload as any).component === a2 && !reg.history(a2).some((v) => v.inputs.includes(e.id)));
       for (const e of pending) console.log(`proposal ${e.id.slice(0, 16)} on v${(e.payload as any).base_version} by ${(e.payload as any).proposed_by}: ${JSON.stringify((e.payload as any).diff)}`);
     } else if (a1 === "diff") {
-      console.log(JSON.stringify(diffSets(reg.get(a2, Number(args[3])), reg.get(a2, Number(args[4]))), null, 2));
+      console.log(JSON.stringify(diffSets(reg.get(a2, Number(positional[3])), reg.get(a2, Number(positional[4]))), null, 2));
     } else if (a1 === "export") {
       const cur = reg.current(a2);
       if (!cur) throw new Error(`${a2} has no registry`);
@@ -221,11 +236,11 @@ async function main() {
     if (opt("--json")) writeFileSync(opt("--json"), JSON.stringify(d, null, 1) + "\n");
     const out = opt("--out", `dashboard-${a1}.html`);
     writeFileSync(out, renderDashboardHtml(d));
-    console.log(`${out}: ${d.versions.length} versions, ${d.requirements.length} requirements, ${Object.values(d.runs_per_version).reduce((a, b) => a + b, 0)} runs`);
+    console.log(`${out}: ${d.versions.length} versions, ${d.requirements.length} requirements, ${Object.values(d.runs_per_version).reduce((a, b) => a + b, 0)} finished runs`);
   } else if (cmd === "show") {
     const run = store.loadRun<Run>(a1);
-    if (!run.package_id) throw new Error("no package yet");
-    const md = renderMarkdown(store.get(run.package_id).payload as any, run);
+    // before the package exists (G1–G3) the reviewer sees the gate and the agent outputs it covers
+    const md = run.package_id ? renderMarkdown(store.get(run.package_id).payload as any, run) : gateReview(run);
     const out = opt("--md");
     if (out) writeFileSync(out, md);
     else console.log(md);

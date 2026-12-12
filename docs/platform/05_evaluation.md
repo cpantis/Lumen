@@ -1,5 +1,7 @@
 # Stage 5 – How we prove the agents are good
 
+> **Point-in-time document.** Written before the implementation, on commit `c0f2ffe`; every figure here was measured on that code (re-checked in review track E: 130 unit tests; 42 derived / 78 strict violations, 22 / 42 explained). Defects listed here are fixed. Current state: `PROGRESS.md` (phases 0a–3) and `../review/REVIEW.md`.
+
 Input to the analysis *StampTrace → multi-agent test platform for .lumen* (`PROMPT_platform_analysis.md`). Builds on `01_audit.md`, `02_workflow.md`, `03_architecture.md`, `04_scaling.md`.
 
 **Principle.** An agent is trusted to the extent it has been measured on inputs whose correct answer is known in advance. Every gate that stays closed or opens (Stage 2: G1–G4) is decided by a number from this stage, not by impressions.

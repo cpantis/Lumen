@@ -1,5 +1,7 @@
 # Stage 3 – Multi-agent architecture
 
+> **Point-in-time document.** Written before the implementation, on commit `c0f2ffe`; every figure here was measured on that code (re-checked in review track E: 130 unit tests; 42 derived / 78 strict violations, 22 / 42 explained). Defects listed here are fixed. Current state: `PROGRESS.md` (phases 0a–3) and `../review/REVIEW.md`.
+
 Input to the analysis *StampTrace → multi-agent test platform for .lumen* (`PROMPT_platform_analysis.md`). Builds on `01_audit.md` (findings D1–D5, risks R1–R9) and `02_workflow.md` (steps 0.1–8.4, gates G1–G4).
 
 This is a design, not code. Nothing in it has been built or measured yet; where it relies on existing code, the file is named.

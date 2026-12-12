@@ -1,6 +1,6 @@
 # Implementation progress – StampTrace platform
 
-Plan: `ANALYSIS.md` §6. Branch: `claude/friendly-hypatia-wcfxa8`. Each phase ends with a verification block: what was run, the result, and the exit criterion checked.
+Plan: `ANALYSIS.md` §6. Branch: `claude/friendly-hypatia-wcfxa8`. Each phase ends with a verification block: what was run, the result, and the exit criterion checked. Figures in a phase section are as measured at the end of that phase; the review after Phase 3 (`../review/REVIEW.md`) holds the current numbers.
 
 | Phase | Status |
 |---|---|
@@ -253,7 +253,7 @@ Throughput, full headless pipeline on one core (`npm run bench`, synthetic recor
 | 600 s | 104.7 MB | 25.6 s | 4.1 | 7 146 | 9.50 s |
 | 60 s, fzstd (no native zstd) | 10.5 MB | 11.4 s | 0.9 | 1 601 | 6.83 s |
 
-Linear in size; peak RSS 295 MB on the 600 s recording. CLI wall time on the 600 s recording: 70 s with native zstd only → 28.7 s with the pixel reader as well.
+Linear in size; peak RSS 295 MB on the 600 s recording. Absolute throughput depends on the host: in review track E the same recordings ran at 1.9–3.4 MB/s on another container, and the Phase 0b commit ran at the same speed as the current code on that host (no regression; `../review/REVIEW.md` RV-E-04). CLI wall time on the 600 s recording: 70 s with native zstd only → 28.7 s with the pixel reader as well.
 
 ### Verification
 

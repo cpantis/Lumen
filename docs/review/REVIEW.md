@@ -1,6 +1,6 @@
 # StampTrace review (PROMPT_review.md)
 
-Status: in progress. Tracks: A (UI) · B (core) · C (platform) · D (security) · E (docs).
+Status: **done** (all five tracks). Tracks: A (UI) · B (core) · C (platform) · D (security) · E (docs).
 
 | Track | Status |
 |---|---|
@@ -8,7 +8,7 @@ Status: in progress. Tracks: A (UI) · B (core) · C (platform) · D (security) 
 | B – Core correctness | **done**: 3 findings (1 Major, 2 Minor), all fixed with regression tests; single-fault detection now pinned by a test |
 | C – Platform and agents | **done**: 5 findings (2 Major, 3 Minor), all fixed with regression tests; planted-defect detection 25/49 → 49/49 (issues), 2/4 → 3/4 (tests; the 4th is track D), 1/3 → 3/3 (requirements) |
 | D – Security and data protection | **done**: 5 findings (3 Major, 2 Minor), all fixed with regression tests; uploaded tests now run with no file-system access; 0 production dependency advisories |
-| E – Documentation against the code | next |
+| E – Documentation against the code | **done**: 5 findings (5 Minor); 3 fixed with regression tests, 2 documented (host-dependent throughput, point-in-time analysis documents) |
 
 Independence: the code, the golden keys and this review were written by the same agent session. Compensation: adversarial inputs not used while building (new planted defects, new corrupt files, new injection texts), and every finding is reproduced by a command.
 
@@ -143,3 +143,60 @@ The eval harness run calls A2, A3 and A9 once per golden case; its call budget w
 - The sandbox needs Linux user namespaces. Where the host refuses them, uploaded tests do not run; this is deliberate.
 
 **Verification after track D.** typecheck 0 errors · unit 248 passed, 9 skipped (+8; the 9th is the "no sandbox on this host" case, which runs only where namespaces are refused) · e2e 43 / 43 (+2) · conformance 416 / 416 · check:english 0 · build OK · eval 27 / 27.
+
+## Track E – Documentation against the code
+
+**Method.** Every command in the `replay-tool/README.md` table run as written, in a scratch directory: the generator (indexed and `--unindexed`), `inspect --schemas`, `metrics` with each `--gate` value and `--junit`/`--no-consistency`, every `tool` subcommand, `bench`, `crosscheck`, the MCP server (`tools/list`), `eval --out`, and the whole platform CLI: `run` → `status` → `show` → `approve` G1/G3 → `resume`, `registry seed/history/show/diff/export/approve` (with a real A2 proposal), `ingest`, `queue`, `batch` (with and without `--simulate-reviewer`), `tracker close`, `answer`, `gates`, `dashboard`, `retention`, `delete-recording`, `audit`. Figures re-run: test counts, conformance, the cross-check, the throughput table, the GS-I metrics, and the baseline figures of the pre-implementation analysis on the commit they were measured on (`c0f2ffe`, in a separate worktree).
+
+**Measured, no finding.**
+- Every README command runs and does what the table says; the MCP server lists the 8 tools named in the README.
+- Baseline figures of `ANALYSIS.md` and `01…05_*.md` reproduce on `c0f2ffe`: **130** unit tests; **42** derived / **78** strict violations; 22 / 42 explained by an injected fault (52 %); F3 missed by both profiles, F7 by derived only.
+- GS-I (second component): 6 / 6 clusters, 6 issues, 78 references with 0 unresolved, 0 out-of-scope questions, 0 issues on a re-run and on the clean recording, as `PROGRESS.md` Phase 3 states.
+- Cross-check on a fresh synthetic recording: 133 quantities, 0 MISMATCH, 0 NOT CHECKED.
+
+| Id | Sev. | Status | Finding | Evidence |
+|---|---|---|---|---|
+| RV-E-01 | Minor | CONFIRMED → fixed | A flag before the positional arguments was read as one: `status --store d` → "run --store not found"; `registry diff --store d camera 1 2` read the versions from the wrong places | CLI output |
+| RV-E-02 | Minor | CONFIRMED → fixed | At every waiting gate the CLI prints "review: `npm run platform -- show <run>`", but `show` failed with "no package yet" at G1–G3, so the documented review step did not work before G4 | CLI output at G1 |
+| RV-E-03 | Minor | CONFIRMED → fixed | README: `test:all` is described as "typecheck + unit + build + e2e" but also runs the English text check; `dashboard` prints "N runs" while it counts only finished runs (a run waiting at G4 shows as 0) | `package.json`; dashboard on a store with one waiting run |
+| RV-E-04 | Minor | CONFIRMED → documented | The throughput table in `PROGRESS.md` (3.8–4.1 MB/s) does not reproduce on the review host: 1.9–3.4 MB/s over 14 runs (20, 60 and 180 s recordings). The Phase 0b commit and the current code run at the same speed on that host, so this is the host, not a regression; the table did not say that its figures depend on the machine | `npm run bench`, both commits on one host |
+| RV-E-05 | Minor | CONFIRMED → documented | `ANALYSIS.md` and the stage documents state the pre-implementation figures (130 tests, 52 %, defects D1–D7) without saying they are a snapshot; read today they describe code that no longer exists | headers of the documents |
+
+**Fix pass.**
+
+| Finding | Change | Regression test (fails without the fix: 3 of 3; passes with it) |
+|---|---|---|
+| RV-E-01 | Positional arguments are computed once, without flags and their values (`--auto-approve`, `--simulate-reviewer` take none); `registry diff` uses them | `tests/unit/review-docs.test.ts` RV-E-01 (2) |
+| RV-E-02 | `show` before the package exists prints the waiting gate, the gate history, the run log and the output of every agent step so far (Markdown, or `--md`) | RV-E-02 |
+| RV-E-03 | `test:all` description; `dashboard` says "finished runs"; the test counts the review itself changed are updated | — (text) |
+| RV-E-04 | `PROGRESS.md`: throughput depends on the host, with the same-host comparison | — (text) |
+| RV-E-05 | A "point-in-time document" note at the top of `ANALYSIS.md` and `01…05_*.md`: commit, what was re-checked, where the current state is; `PROGRESS.md` says its phase figures are as measured at the end of each phase | — (text) |
+
+**Verification after track E.** typecheck 0 errors · unit 251 passed, 9 skipped (+3) · e2e 43 / 43 · conformance 416 / 416 · check:english 0 · build OK · eval 27 / 27.
+
+## Summary
+
+| Track | Findings | Major | Minor | Fixed | Documented, not changed in code |
+|---|---|---|---|---|---|
+| A – UI | 4 | 1 | 3 | 4 | 0 |
+| B – Core | 3 | 1 | 2 | 3 | 0 |
+| C – Platform and agents | 5 | 2 | 3 | 5 | 0 |
+| D – Security and data protection | 5 | 3 | 2 | 5 | 0 |
+| E – Documentation | 5 | 0 | 5 | 3 | 2 |
+| **Total** | **22** | **7** | **15** | **20** | **2** |
+
+No finding is open. Every code fix has a regression test that fails without it (A 3/3, B, C 9/11, D 7/8 + 1 e2e, E 3/3; the tests that pass without the fix pin behaviour that was already right). Final verification: typecheck 0 · unit **251** passed, 9 skipped · e2e **43 / 43** · conformance **416 / 416** · English check 0 · build OK · eval **27 / 27** · `npm audit --omit=dev` 0.
+
+## Not reviewed, and why
+
+- **Agents on a live model.** Every agent measurement used the deterministic baselines. A live model needs the Q1 decision (which models, which data terms) and a key; the cassette replay path exists for when it is approved.
+- **The real challenge recording.** It is not in the repository; the 8 real-recording tests are skipped. Its regression figures in the README are from the Python suite and were not re-run here.
+- **GitHub tracker writes.** Publishing to a real repository is an outward action; only the adapter with an injected `fetch` and the refusal of `--simulate-reviewer` with `github:` were tested.
+- **Docker image and the Vercel deployment.** No Docker daemon on the review host; the deployment is outside the repository.
+- **CI with the sandbox.** The workflow now enables unprivileged user namespaces on the runner; that step has not run on GitHub yet.
+- **Romanian translation completeness** beyond the texts named in RV-A-02.
+- **Dev-only dependency advisories** (track D residual).
+
+## Independence
+
+The code, the golden keys, the agents and this review were produced by the same agent session; there was no independent reviewer. Compensation used: inputs not used while building (new planted defects, new corrupt files, new injection texts, a hostile uploaded test), every finding reproduced by a command, every fix proven by a test that fails on the old code, and the baseline figures re-run on the original commit. A review by a person or a session that did not write the code is still recommended before the platform is relied on.
