@@ -109,7 +109,7 @@ export class Registry {
   }
 
   approve(proposalId: string, by: string) {
-    if (!by) throw new Error("a named approver is required");
+    if (!String(by ?? "").trim()) throw new Error("a named approver is required");
     const p = this.store.get<Proposal>(proposalId).payload;
     const cur = this.current(p.component)!;
     if (cur.id !== p.base) throw new Error(`conflict: the proposal is based on v${p.base_version}, the registry is at v${(cur.payload as RequirementSet).version}; re-base it`);

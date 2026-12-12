@@ -126,6 +126,7 @@ export function newRun(cfg: RunConfig, llm: LlmClient): Run {
 
 /** Records a developer's answer to a question of a run (A8); the question is not asked again for this component version. */
 export function answer(store: Store, runId: string, questionId: string, text: string, by: string) {
+  by = namedHuman(by, "an answer");
   const run = store.loadRun<Run>(runId);
   const pkg = run.package_id ? (store.get(run.package_id).payload as any) : null;
   const q = pkg?.questions?.questions?.find((x: any) => x.id === questionId);
@@ -133,7 +134,15 @@ export function answer(store: Store, runId: string, questionId: string, text: st
   return store.put({ schema: "lumen.answer/v1", origin: "human", produced_by: { kind: "human", name: by, version: "1" }, inputs: [run.package_id!], context: { code_commit: "", run: runId, component: run.config.component ?? "default" }, payload: { component: run.config.component ?? "default", component_version: run.config.component_version ?? "", question: q.text, links: q.links, answer: text, by, branch: q.branches.find((b: any) => b.answer.toLowerCase().startsWith(text.toLowerCase().slice(0, 3)))?.consequence ?? null } });
 }
 
+/** A human decision carries the name of the human: a blank name is not a decision. */
+export function namedHuman(by: string | undefined, what: string): string {
+  const name = String(by ?? "").trim();
+  if (!name) throw new Error(`${what} needs the name of the human who decides (--by <name>)`);
+  return name;
+}
+
 export function approve(store: Store, runId: string, a: Approval): Run {
+  a = { ...a, by: namedHuman(a.by, `a ${a.gate} decision`) };
   const run = store.loadRun<Run>(runId);
   const g = run.gates[a.gate];
   if (!g || g.status !== "pending") throw new Error(`gate ${a.gate} of ${runId} is not waiting for a decision (${g?.status ?? "not reached"})`);
@@ -395,12 +404,17 @@ async function pipeline(store: Store, run: Run, llm: LlmClient) {
   // G3 covers the judgements; a cluster that matches an open issue by signature is a duplicate by
   // rule (checked in A6's acceptance), so it adds nothing to judge (parallel runs, waiting gates)
   const sigOfC = (cluster: string) => clusters.find((k) => k.id === cluster)?.signature ?? cluster;
+  // a safety requirement that selected no topic was verified by nothing: the human at G3 sees it
+  // (the CLI gates fail on it; here it is a judgement, e.g. a dead output or the wrong set)
+  const unverified = results.filter((r) => r.safety && r.verdict === "N/A" && r.perTopic.length === 0).map((r) => r.id);
+  if (unverified.length) run.log.push(`unverified safety requirement(s), no topic selected: ${unverified.join(", ")}`);
   const items3 = [
+    ...unverified.map((id) => `UNVERIFIED:${id}`),
     ...triage.decisions.filter((d) => !(d.duplicate_of && known.some((k) => k.issue_id === d.duplicate_of && k.signature === sigOfC(d.cluster)))).map((d) => `${sigOfC(d.cluster)}:${idOf({ ...d, cluster: undefined })}`),
     ...safety.strict_proposals.map((p) => `A5:${idOf(p)}`),
     ...(consistency?.results ?? []).map((r) => `A4:${idOf(r)}`),
   ].sort();
-  if (!gate(run, "G3", idOf({ triage, safety: safety.strict_proposals, consistency: consistency?.results }), `triage of ${clusters.length} clusters (A6), ${safety.strict_proposals.length} strict-threshold proposals (A5)${consistency ? `, consistency verdicts (A4)` : ""}`, undefined, items3)) return;
+  if (!gate(run, "G3", idOf({ triage, safety: safety.strict_proposals, consistency: consistency?.results, unverified }), `triage of ${clusters.length} clusters (A6), ${safety.strict_proposals.length} strict-threshold proposals (A5)${consistency ? `, consistency verdicts (A4)` : ""}${unverified.length ? `; ${unverified.length} safety requirement(s) NOT VERIFIED by anything in the recording: ${unverified.join(", ")}` : ""}`, undefined, items3)) return;
 
   // ---- A8 questions for the developers (not re-asked once answered for this component version)
   const answered = store.list("lumen.answer/v1").map((e) => e.payload as any).filter((x) => x.component === component && x.component_version === (c.component_version ?? ""));
@@ -454,7 +468,7 @@ async function pipeline(store: Store, run: Run, llm: LlmClient) {
   }
   // ---- tracker plan (computed before G4: the reviewer sees what will be written)
   const verdicts = results.map((r) => ({ id: r.id, title: r.title, safety: r.safety, verdict: r.verdict, violations: r.violations.length, per_topic: r.perTopic.map((t) => ({ topic: t.topic, verdict: t.verdict, measured: t.measured, limit: t.limit, unit: t.unit, ...(t.note ? { note: t.note } : {}) })) }));
-  const pkgBase = () => ({ verdicts, contract, reqOut, coverage, quals: [...quals.values(), ...reqQual.values()], testResults, clusters, triage, issues, safety, consistency, questions, a8_input: a8in, a4_input: a4in, a5_input: a5in });
+  const pkgBase = () => ({ verdicts, unverified_safety: unverified, recording_warnings: a.warnings, contract, reqOut, coverage, quals: [...quals.values(), ...reqQual.values()], testResults, clusters, triage, issues, safety, consistency, questions, a8_input: a8in, a4_input: a4in, a5_input: a5in });
   let items: PlanItem[] = [];
   if (tracker) {
     const kindsOf = (k: ViolationCluster) => [...new Set(k.requirements.map((r) => kindOf.get(r) ?? "?"))].sort().join("+");

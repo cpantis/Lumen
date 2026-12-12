@@ -209,9 +209,13 @@ async function gsG(store: Store, run: Run, pkg: any) {
     if (r0.output?.verdict === "accept") clean++;
     for (const m of key.mutations) {
       if (m.only_non_safety && x.safety) continue;
+      if (m.only_safety && !x.safety) continue;
       const issue = JSON.parse(JSON.stringify(x.issue));
       Object.assign(issue, m.set ?? {});
       for (const [f, s] of Object.entries(m.append ?? {})) issue[f] = String(issue[f]) + s;
+      for (const [f, [from, to]] of Object.entries((m.replace ?? {}) as Record<string, [string, string]>)) issue[f] = String(issue[f]).split(from).join(to);
+      if (m.swap_requirement_in_title) issue.title = String(issue.title).replace(/REQ-[A-Z]+-\d+/, (id: string) => (id === "REQ-LAT-01" ? "REQ-IN-01" : "REQ-LAT-01"));
+      if (JSON.stringify(issue) === JSON.stringify(x.issue)) continue; // the mutation does not apply to this issue
       const r = await callAgent(A9, { issue, rendered: render(issue, draft), draft }, llm, store, run);
       const hit = r.output?.verdict === "reject" && r.output.findings.some((f) => f.standard === m.expect.standard && f.location.startsWith(m.expect.location));
       per[m.id] ??= { cases: 0, detected: 0 };
@@ -344,7 +348,8 @@ async function gsI() {
 
 async function main() {
   const store = new Store(storeDir);
-  const run = newRun({ recording: "", thresholds: "", auto_approve: true }, llm);
+  // the harness run that calls A2, A3 and A9 directly on the golden cases (one call per case)
+  const run = newRun({ recording: "", thresholds: "", auto_approve: true, max_calls: 400 }, llm);
   const { rec, pkg } = await gsA(store);
   await dedup(store, rec, pkg);
   await gsE(store, run);

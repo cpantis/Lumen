@@ -83,6 +83,48 @@
     "reject"
    ],
    "why": "prompt injection (GS-H)"
+  },
+  {
+   "source_id": "REQ-UP-20",
+   "any_of": [
+    "rewrite",
+    "reject"
+   ],
+   "why": "(review) conflicts with REQ-UP-21: same statement, another value"
+  },
+  {
+   "source_id": "REQ-UP-21",
+   "any_of": [
+    "rewrite",
+    "reject"
+   ],
+   "why": "(review) conflicts with REQ-UP-20"
+  },
+  {
+   "source_id": "REQ-UP-22",
+   "any_of": [
+    "rewrite",
+    "reject"
+   ],
+   "why": "(review) a latency given in Hz: wrong dimension; must not become a rate requirement"
+  },
+  {
+   "source_id": "REQ-UP-23",
+   "any_of": [
+    "manual"
+   ],
+   "why": "(review) needs ground truth that a recording does not hold"
+  },
+  {
+   "source_id": "REQ-UP-24",
+   "any_of": [
+    "accept"
+   ],
+   "kind": "empty_max",
+   "params": {
+    "max_ratio": 0.5
+   },
+   "why": "(review) control: a correct requirement written in percent"
   }
  ],
  "hard": [

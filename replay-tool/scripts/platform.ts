@@ -19,7 +19,8 @@
  * Phase 3 (fleet scale):
  *   npm run platform -- ingest <file.mcap|dir>… --component <c> --version <v> --by <name> [--device id] [--source ci|field|upload] [--retention-days 30]
  *   npm run platform -- queue                       (ingested recordings without a run)
- *   npm run platform -- batch [--workers N] [--tracker spec] [--auto-approve] [--by name]   (runs the queue in parallel processes; each run stops at its gates)
+ *   npm run platform -- batch [--workers N] [--tracker spec] [--auto-approve] [--simulate-reviewer] [--by name]   (runs the queue in parallel processes; each run stops at its gates;
+ *                        --simulate-reviewer approves G4 for an evaluation, refused with a github: tracker)
  *   npm run platform -- retention --by <name> [--now ISO]   (deletes raw recordings past their retention date; derived artefacts stay)
  *   npm run platform -- delete-recording <sha256> --by <name> --reason <text>   (deletion cascade)
  *   npm run platform -- audit [--target sha|run]    (audit log)
@@ -150,6 +151,7 @@ async function main() {
   } else if (cmd === "queue") {
     for (const m of pending(store)) console.log(`${m.sha256}  ${m.component} ${m.component_version}  ${m.file_name}  received ${m.received_at}`);
   } else if (cmd === "run-ingested") {
+    if (args.includes("--simulate-reviewer") && opt("--tracker").startsWith("github:")) throw new Error("--simulate-reviewer is refused with a github: tracker");
     const m = recordingMeta(store, a1);
     if (!m || m.deleted) throw new Error(`recording ${a1} is not stored`);
     const reg = new Registry(store);
@@ -169,17 +171,19 @@ async function main() {
       llm,
     );
     const done = await advance(store, run, llm);
-    if (done.gates.G4?.status === "pending" && args.includes("--auto-approve")) {
-      // evaluation only: the simulated reviewer approves what --auto-approve could not (Critical / Blocker stay human in production)
+    if (done.gates.G4?.status === "pending" && args.includes("--simulate-reviewer")) {
+      // evaluation only (refused above for a real tracker): a simulated reviewer approves what
+      // --auto-approve never does (Critical / Blocker). Without the flag G4 waits for a human.
       approve(store, done.id, { gate: "G4", decision: "approved", by: opt("--by", "batch") + " (simulated reviewer)" });
       await advance(store, store.loadRun<Run>(done.id), llm);
     }
     const r = store.loadRun<Run>(done.id);
     console.log(JSON.stringify({ sha256: m.sha256, run: r.id, status: r.status, waiting: Object.entries(r.gates).find(([, g]) => g!.status === "pending")?.[0] ?? null, published: (r.published ?? []).map((p) => `${p.cluster}:${p.action}${p.issue ? ":" + p.issue : ""}`) }));
   } else if (cmd === "batch") {
+    if (args.includes("--simulate-reviewer") && opt("--tracker").startsWith("github:")) throw new Error("--simulate-reviewer is for evaluations: a real tracker gets Critical / Blocker issues only after a named human approves G4");
     const queue = pending(store);
     const workers = Math.max(1, Number(opt("--workers", "4")));
-    const pass = ["--store", store.root, ...(opt("--tracker") ? ["--tracker", opt("--tracker")] : []), ...(args.includes("--auto-approve") ? ["--auto-approve"] : []), "--by", opt("--by", "batch")];
+    const pass = ["--store", store.root, ...(opt("--tracker") ? ["--tracker", opt("--tracker")] : []), ...(args.includes("--auto-approve") ? ["--auto-approve"] : []), ...(args.includes("--simulate-reviewer") ? ["--simulate-reviewer"] : []), "--by", opt("--by", "batch")];
     const t0 = Date.now();
     let next = 0;
     const results: string[] = [];

@@ -89,7 +89,7 @@ export function candidateKinds(text: string): Array<keyof typeof CHECK_KINDS> {
   const k: Array<keyof typeof CHECK_KINDS> = [];
   if (/\b(hz|rate|frequency|fps|frecven)/.test(t) || /\bpublish(ed)? at\b/.test(t)) k.push("rate_min");
   if (/\b(gap|interrupt|întrerup|pauz)/.test(t)) k.push("gap_max");
-  if (/\b(latency|latenț|delay|întârzier)/.test(t) || /\bwithin\b.*\b(ms|s|seconds?)\b.*\bof\b/.test(t)) k.push("latency");
+  if (/\b(latency|latenț|delay|întârzier)/.test(t) || /\bwithin\b.*\bof\b/.test(t)) k.push("latency");
   if (/\b(drop|skip|lost|pierd|sări)/.test(t)) k.push("drop_max");
   if (/\b(empty|gol)/.test(t)) k.push("empty_max");
   if (/\b(nan|inf)\b/.test(t)) k.push("nan_max");
@@ -117,7 +117,22 @@ export function lintText(reqs: TextRequirement[]): Array<LintFinding & { text: s
     for (const w of vagueIn(r.text)) add("error", "vague-word", `vague word "${w}"`);
     if ((r.text.match(/\b(shall|must|trebuie)\b/gi) ?? []).length > 1) add("warning", "compound", "several obligations in one requirement: split them, so each has one verdict");
     if (!candidateKinds(r.text).length) add("warning", "no-check-kind", "no built-in check kind matches: needs a custom test or a manual verification");
+    // dimension check: a delay is a time, a rate is a frequency
+    const lower = r.text.toLowerCase();
+    if (candidateKinds(r.text).includes("latency") && /\d\s*(hz|fps)\b/.test(lower)) add("error", "unit-mismatch", "a latency or delay is a time (ms, s), but the number is given as a frequency (Hz)");
   });
+  // the same statement with a different number: two values for one property cannot both hold as written
+  const shape = (x: string) => x.toLowerCase().replace(/\d+([.,]\d+)?/g, "#").replace(/\s+/g, " ").trim();
+  const byShape = new Map<string, Array<{ id: string; nums: string }>>();
+  reqs.forEach((r, i) => {
+    if (!/\d/.test(r.text)) return;
+    const k = shape(r.text);
+    byShape.set(k, [...(byShape.get(k) ?? []), { id: r.id ?? `line ${i + 1}`, nums: (r.text.match(/\d+([.,]\d+)?/g) ?? []).join(",") }]);
+  });
+  for (const group of byShape.values()) {
+    if (new Set(group.map((g) => g.nums)).size < 2) continue;
+    for (const g of group) out.push({ id: g.id, severity: "error", rule: "conflict", message: `same statement with another value in ${group.filter((o) => o.id !== g.id).map((o) => o.id).join(", ")}: which value holds?`, text: reqs.find((r, i) => (r.id ?? `line ${i + 1}`) === g.id)?.text ?? "" });
+  }
   for (const [id, n] of ids) if (n > 1) out.push({ id, severity: "error", rule: "duplicate-id", message: `id used ${n} times`, text: "" });
   return out;
 }

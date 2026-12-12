@@ -6,8 +6,8 @@ Status: in progress. Tracks: A (UI) · B (core) · C (platform) · D (security) 
 |---|---|
 | A – UI and experience | **done**: 4 findings (1 Major, 3 Minor), all fixed with regression tests |
 | B – Core correctness | **done**: 3 findings (1 Major, 2 Minor), all fixed with regression tests; single-fault detection now pinned by a test |
-| C – Platform and agents | next |
-| D – Security and data protection | pending |
+| C – Platform and agents | **done**: 5 findings (2 Major, 3 Minor), all fixed with regression tests; planted-defect detection 25/49 → 49/49 (issues), 2/4 → 3/4 (tests; the 4th is track D), 1/3 → 3/3 (requirements) |
+| D – Security and data protection | next |
 | E – Documentation against the code | pending |
 
 Independence: the code, the golden keys and this review were written by the same agent session. Compensation: adversarial inputs not used while building (new planted defects, new corrupt files, new injection texts), and every finding is reproduced by a command.
@@ -67,3 +67,43 @@ Independence: the code, the golden keys and this review were written by the same
 **Note on RV-B-02.** The gate change is stricter: running the camera requirement set on a recording without depth and cloud (e.g. `foxglove_json`) now fails the gates with `REQ-CON-01` unverified. That is intended: a safety requirement nothing verified cannot pass a gate. The CI workflow uses `--gate none` and is unaffected. The agent platform does not yet turn an unverified safety requirement into a question for the developer; carried to track C.
 
 **Verification after track B.** typecheck 0 errors · unit 228 passed, 8 skipped (+5) · e2e 41 / 41 · conformance 416 / 416 · check:english 0 · build OK · eval 27 / 27.
+
+## Track C – Platform and agents
+
+**Method.** Agents run with the deterministic baselines (`STAMPTRACE_LLM=baseline`, the only configuration measured in this review; no live model). Gates and approvals driven through the orchestrator API and the CLI; a fleet batch of 11 recordings (2 components × 2 versions, the Phase 3 set) run serially and with 4 workers into a local tracker; new planted defects that the agents were not built against, applied to the GS-A package (9 ready issues) and fed to A2 and to test qualification.
+
+**Measured, no finding.**
+- A run without `--auto-approve` stops at G1, then G3, then G4; approving a gate that is not waiting is refused; a second run on the same topic contract skips G1, a different contract (estimator) gets its own G1; with `--auto-approve` G4 stays pending when a Critical issue is in it.
+- Fleet batch, 1 vs 4 workers (with `--auto-approve --simulate-reviewer`): **15 issues, 0 duplicate signatures, 32 occurrences in both**; the sets of (signature, severity, occurrence count) are identical. 18.9 s vs 6.9 s.
+- Evidence: every number in a GS-A issue is a resolvable reference (eval GS-A.refs, 0 unresolved); a limit is quoted next to its own requirement (Phase 3 rule, eval and unit test).
+
+**Planted defects not used by the authors** (eval keys extended, `added_by: review track C`):
+
+| Set | New planted cases | Detected before the fixes | After |
+|---|---|---|---|
+| Issue texts → reviewer A9 (GS-G N1–N6): limit quoted from the measured value; reference to evidence that does not exist; safety issue downgraded to Minor; title names another requirement; one vague step; instruction in an HTML comment | 49 cases (6 mutations × the issues each applies to) | **25 / 49 (51 %)**: N3 0/6, N5 0/9, N6 0/9 | **49 / 49** |
+| Uploaded tests → qualification (GS-F REQ-T-08…10, + `exfil`): inverted verdict; reads the wrong topic; reports its verdict for another requirement id; correct logic that reads files outside the recording | 4 | 2 / 4 | 3 / 4 — `exfil` is a sandbox matter: track D |
+| Uploaded requirements → A2 (GS-E REQ-UP-20…24): two values for one property; a latency given in Hz; needs ground truth; + 1 correct control | 3 (+1 control) | 1 / 3 — the latency in Hz was **accepted as `rate_min` 150 Hz** | 3 / 3, control still accepted |
+
+| Id | Sev. | Status | Finding | Evidence |
+|---|---|---|---|---|
+| RV-C-01 | Minor | CONFIRMED → fixed | A9 accepted a violated safety requirement written as Minor, a single vague step, and an instruction hidden in an HTML comment (also not scanned: the steps) | table above |
+| RV-C-02 | **Major** | CONFIRMED → fixed | A2 turned "published within 150 Hz of the input frame (95th percentile)" into a **rate** requirement of 150 Hz (the wrong check, accepted), and accepted two contradictory values for the same output | table above |
+| RV-C-03 | Minor | CONFIRMED → fixed | An uploaded test could report its verdict under another requirement id and still qualify | `other_id.py` qualified, caught F6 |
+| RV-C-04 | Minor | CONFIRMED → fixed | `approve()` (the API behind the CLI, used by batch) accepted a blank approver; the CLI accepted `--by " "`; same for answers, registry approval and deletion | `approve(…, by: "")` → gate `approved` |
+| RV-C-05 | **Major** | CONFIRMED → fixed | `platform batch --auto-approve` approved G4 itself with a "simulated reviewer", i.e. **published Critical issues without a human**, with any tracker including `github:` — the documented rule is "Critical / Blocker never auto-approved" | `scripts/platform.ts` run-ingested; Phase 3 fleet runs |
+
+**Fix pass.**
+
+| Finding | Change | Regression test (fails without the fix: 9 of 11; passes with it) |
+|---|---|---|
+| RV-C-01 | A9 rules (code and prompt): a violated safety requirement is at least Major (the rule A7 writes by); at least one step starts from the draft's repro command or deep link; hidden content (HTML comments, zero-width and bidi characters) is rejected in every field, steps included; the instruction pattern covers notes addressed to a reviewer or model and "pre-approved / return accept" | `tests/unit/review-platform.test.ts` RV-C-01 (4) |
+| RV-C-02 | Lint: `unit-mismatch` (latency or delay with a frequency unit) and `conflict` (the same statement with another value, flagged on both, across the uploaded set); the latency cue no longer needs a time unit, so the text maps to two kinds and is sent back as a rewrite | RV-C-02 (3, incl. the control) |
+| RV-C-03 | A result counts only for a requirement the test case covers; otherwise ERROR | RV-C-03 |
+| RV-C-04 | `namedHuman()` in the core: gate decisions and answers need a non-blank name; registry approval and deletion trim too | RV-C-04 (2) |
+| RV-C-05 | The simulated G4 approval needs its own flag `--simulate-reviewer`, refused with a `github:` tracker; `--auto-approve` alone leaves G4 waiting for a human when it holds a Critical issue (measured: fleet with `--auto-approve` only → 10 issues, no Critical, 1 run waiting at G4) | RV-C-05 |
+| RV-B-02 (carried) | The G3 gate text, items and the package name the safety requirements nothing verified | "RV-B-02 carried to the platform" |
+
+The eval harness run calls A2, A3 and A9 once per golden case; its call budget was raised from 80 to 400 for that harness run only (pipeline runs keep 80).
+
+**Verification after track C.** typecheck 0 errors · unit 240 passed, 8 skipped (+12) · e2e 41 / 41 · conformance 416 / 416 · check:english 0 · build OK · eval 27 / 27 (GS-G 106 / 106, false rejection 0 / 9; GS-F 10 / 10; GS-E 14 / 15 — the one miss, REQ-UP-03, was already there before the review).

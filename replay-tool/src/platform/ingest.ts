@@ -154,7 +154,7 @@ export interface CascadeResult {
  * names it, recording paths in runs. Tracker occurrences keep the hash and window only.
  */
 export function deleteRecording(store: Store, sha: string, by: string, reason: string, cacheDirs: string[] = []): CascadeResult {
-  if (!by || !reason) throw new Error("a deletion needs --by <name> and --reason <text>");
+  if (!String(by ?? "").trim() || !String(reason ?? "").trim()) throw new Error("a deletion needs --by <name> and --reason <text>");
   const at = new Date().toISOString();
   const raw = existsSync(recordingPath(store, sha));
   removeRaw(store, sha, by, reason, at);

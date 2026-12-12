@@ -161,6 +161,8 @@ function runPython(t: TestCase, recording: string): TestResult[] {
       if (!["PASS", "FAIL"].includes(x?.status)) problems.push(`status ${JSON.stringify(x?.status)} is not PASS/FAIL`);
       if ((x?.status === "FAIL") !== vs.length > 0) problems.push(`invariant broken: status ${x?.status} with ${vs.length} violations`);
       if (vs.some((v) => !Number.isFinite(v.t_start_s) || !Number.isFinite(v.t_end_s))) problems.push("violation without finite times");
+      // a result counts only for a requirement this test case was registered for
+      if (!t.requirement_ids.includes(String(x?.requirement_id))) problems.push(`result for requirement ${JSON.stringify(x?.requirement_id)}, which this test case does not cover (${t.requirement_ids.join(", ")})`);
       return { test_case_id: t.id, requirement_id: String(x?.requirement_id ?? t.requirement_ids[0]), status: x?.status, violations: vs };
     });
     if (problems.length) return fail("ERROR", `invalid results: ${[...new Set(problems)].join("; ")}`);
