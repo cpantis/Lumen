@@ -16,12 +16,21 @@
  *   run options: --component <name> --version <component version> --tracker local|local:<dir>|github:<owner/repo> --notify <url>
  *   approve G4 options: --reject C3,C5   (those clusters are not published; recorded as G4a evidence)
  *   npm run platform -- show <run-id> [--md out.md]
+ * Phase 3 (fleet scale):
+ *   npm run platform -- ingest <file.mcap|dir>… --component <c> --version <v> --by <name> [--device id] [--source ci|field|upload] [--retention-days 30]
+ *   npm run platform -- queue                       (ingested recordings without a run)
+ *   npm run platform -- batch [--workers N] [--tracker spec] [--auto-approve] [--by name]   (runs the queue in parallel processes; each run stops at its gates)
+ *   npm run platform -- retention --by <name> [--now ISO]   (deletes raw recordings past their retention date; derived artefacts stay)
+ *   npm run platform -- delete-recording <sha256> --by <name> --reason <text>   (deletion cascade)
+ *   npm run platform -- audit [--target sha|run]    (audit log)
+ *   npm run platform -- dashboard <component> [--tracker spec] [--out file.html] [--json file.json]
  *
  * LLM: STAMPTRACE_LLM = baseline (default, no model) | anthropic | replay:<cassette> | record:<cassette>.
  * --auto-approve is for evaluation runs only; it is recorded in the run and never applies to
  * Critical / Blocker issues.
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { ALL_BASELINES as BASELINES } from "../src/platform/all-agents";
 import { clientFromEnv } from "../src/platform/llm";
@@ -31,6 +40,8 @@ import { decisionsOf, gateStates } from "../src/platform/reconcile";
 import { trackerFromSpec } from "../src/platform/tracker";
 import { diffSets, exportYaml, Registry, type RequirementSet } from "../src/platform/registry";
 import { renderMarkdown } from "../src/platform/package-md";
+import { applyRetention, deleteRecording, ingest, pending, readAudit, recordingMeta, recordingPath } from "../src/platform/ingest";
+import { buildDashboard, renderDashboardHtml } from "../src/platform/dashboard";
 import "./node-source";
 
 const args = process.argv.slice(2);
@@ -125,6 +136,88 @@ async function main() {
       const v = reg.approve(id, by);
       console.log(`${(v.payload as RequirementSet).component} v${(v.payload as RequirementSet).version} approved by ${by}`);
     } else throw new Error("registry seed | history | diff | export | approve");
+  } else if (cmd === "ingest") {
+    const files: string[] = [];
+    for (let i = 1; i < args.length; i++) {
+      if (args[i].startsWith("--")) i += args[i] === "--auto-approve" ? 0 : 1; // flag value
+      else files.push(args[i]);
+    }
+    const list = files.flatMap((f) => (statSync(f).isDirectory() ? readdirSync(f).filter((x) => x.endsWith(".mcap")).sort().map((x) => resolve(f, x)) : [resolve(f)]));
+    for (const f of list) {
+      const r = await ingest(store, f, { component: opt("--component"), component_version: opt("--version"), device: opt("--device") || undefined, source: (opt("--source", "upload") as any), by: opt("--by"), retention_days: opt("--retention-days") ? Number(opt("--retention-days")) : undefined });
+      console.log(`${r.duplicate ? "already stored" : "ingested"}  ${r.meta.sha256.slice(0, 12)}  ${r.meta.component} ${r.meta.component_version}  ${f.split("/").pop()}`);
+    }
+  } else if (cmd === "queue") {
+    for (const m of pending(store)) console.log(`${m.sha256}  ${m.component} ${m.component_version}  ${m.file_name}  received ${m.received_at}`);
+  } else if (cmd === "run-ingested") {
+    const m = recordingMeta(store, a1);
+    if (!m || m.deleted) throw new Error(`recording ${a1} is not stored`);
+    const reg = new Registry(store);
+    const own = resolve("config", "components", `${m.component}.yaml`);
+    const run = newRun(
+      {
+        recording: recordingPath(store, m.sha256),
+        recording_sha256: m.sha256,
+        thresholds: resolve(opt("--thresholds", reg.current(m.component) ? "config/thresholds.yaml" : existsSync(own) ? own : "config/thresholds.yaml")),
+        auto_approve: args.includes("--auto-approve"),
+        max_calls: Number(opt("--max-calls", "80")),
+        component: m.component,
+        component_version: m.component_version,
+        tracker: opt("--tracker") || undefined,
+        started_by: opt("--by", "batch"),
+      },
+      llm,
+    );
+    const done = await advance(store, run, llm);
+    if (done.gates.G4?.status === "pending" && args.includes("--auto-approve")) {
+      // evaluation only: the simulated reviewer approves what --auto-approve could not (Critical / Blocker stay human in production)
+      approve(store, done.id, { gate: "G4", decision: "approved", by: opt("--by", "batch") + " (simulated reviewer)" });
+      await advance(store, store.loadRun<Run>(done.id), llm);
+    }
+    const r = store.loadRun<Run>(done.id);
+    console.log(JSON.stringify({ sha256: m.sha256, run: r.id, status: r.status, waiting: Object.entries(r.gates).find(([, g]) => g!.status === "pending")?.[0] ?? null, published: (r.published ?? []).map((p) => `${p.cluster}:${p.action}${p.issue ? ":" + p.issue : ""}`) }));
+  } else if (cmd === "batch") {
+    const queue = pending(store);
+    const workers = Math.max(1, Number(opt("--workers", "4")));
+    const pass = ["--store", store.root, ...(opt("--tracker") ? ["--tracker", opt("--tracker")] : []), ...(args.includes("--auto-approve") ? ["--auto-approve"] : []), "--by", opt("--by", "batch")];
+    const t0 = Date.now();
+    let next = 0;
+    const results: string[] = [];
+    const one = (): Promise<void> => {
+      const m = queue[next++];
+      if (!m) return Promise.resolve();
+      return new Promise<void>((ok) => {
+        const child = spawn(process.execPath, ["--import", "tsx", resolve("scripts/platform.ts"), "run-ingested", m.sha256, ...pass], { stdio: ["ignore", "pipe", "pipe"], env: process.env });
+        let out = "";
+        let err = "";
+        child.stdout.on("data", (b) => (out += b));
+        child.stderr.on("data", (b) => (err += b));
+        child.on("close", (code) => {
+          const line = out.trim().split("\n").pop() ?? "";
+          results.push(code === 0 ? line : JSON.stringify({ sha256: m.sha256, status: "failed", error: err.trim().split("\n").pop() }));
+          console.log(results[results.length - 1]);
+          ok(one());
+        });
+      });
+    };
+    await Promise.all(Array.from({ length: Math.min(workers, queue.length) }, one));
+    console.log(`batch: ${queue.length} recordings, ${workers} workers, ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    if (results.some((r) => r.includes('"status":"failed"'))) process.exit(1);
+  } else if (cmd === "retention") {
+    if (!opt("--by")) throw new Error("--by <name> is required");
+    const gone = applyRetention(store, opt("--by"), opt("--now") ? new Date(opt("--now")) : new Date());
+    console.log(`${gone.length} raw recordings deleted (retention): ${gone.map((x) => x.slice(0, 12)).join(", ") || "none"}`);
+  } else if (cmd === "delete-recording") {
+    const r = deleteRecording(store, a1, opt("--by"), opt("--reason"), [resolve(".stamptrace-cache")]);
+    console.log(`deleted ${a1.slice(0, 12)}: raw ${r.raw ? "yes" : "already gone"}, ${r.artefacts} artefacts, ${r.runs} runs redacted, ${r.cache} cache entries`);
+  } else if (cmd === "audit") {
+    for (const e of readAudit(store).filter((x) => !opt("--target") || x.target.includes(opt("--target")))) console.log(`${e.at}  ${e.user.padEnd(24)} ${e.action.padEnd(17)} ${e.target}${e.detail ? `  ${e.detail}` : ""}`);
+  } else if (cmd === "dashboard") {
+    const d = await buildDashboard(store, a1, opt("--tracker") ? trackerFromSpec(opt("--tracker"), store.root) : undefined);
+    if (opt("--json")) writeFileSync(opt("--json"), JSON.stringify(d, null, 1) + "\n");
+    const out = opt("--out", `dashboard-${a1}.html`);
+    writeFileSync(out, renderDashboardHtml(d));
+    console.log(`${out}: ${d.versions.length} versions, ${d.requirements.length} requirements, ${Object.values(d.runs_per_version).reduce((a, b) => a + b, 0)} runs`);
   } else if (cmd === "show") {
     const run = store.loadRun<Run>(a1);
     if (!run.package_id) throw new Error("no package yet");
@@ -133,7 +226,7 @@ async function main() {
     if (out) writeFileSync(out, md);
     else console.log(md);
   } else {
-    console.log("commands: run | status | approve | reject | resume | show (see the header of scripts/platform.ts)");
+    console.log("commands: run | status | approve | reject | resume | show | answer | gates | tracker | registry | ingest | queue | batch | retention | delete-recording | audit | dashboard (see the header of scripts/platform.ts)");
     process.exit(cmd ? 2 : 0);
   }
 }

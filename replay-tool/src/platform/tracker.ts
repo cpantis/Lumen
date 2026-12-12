@@ -10,7 +10,7 @@
  *
  * Which tracker .lumen uses is open (Q3); a Jira adapter implements the same interface.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface Occurrence {
@@ -63,6 +63,46 @@ export interface Tracker {
   comment(id: string, text: string, occurrence?: Occurrence): Promise<void>;
   reopen(id: string, reason: string, occurrence: Occurrence): Promise<void>;
   close(id: string, resolution: NonNullable<TrackedIssue["resolution"]>, fixedIn?: string): Promise<void>;
+  /** Runs fn with exclusive write access to the tracker (publishing from parallel runs). */
+  lock<T>(fn: () => Promise<T>): Promise<T>;
+}
+
+/**
+ * Cross-process lock: a directory created atomically (mkdir fails if it exists). A lock
+ * older than staleMs is taken over (its holder died). Waits up to timeoutMs.
+ */
+export async function withDirLock<T>(lockDir: string, fn: () => Promise<T>, timeoutMs = 60_000, staleMs = 120_000): Promise<T> {
+  const t0 = Date.now();
+  for (;;) {
+    try {
+      mkdirSync(lockDir);
+      break;
+    } catch (e: any) {
+      if (e.code !== "EEXIST") throw e;
+      try {
+        if (Date.now() - statSync(lockDir).mtimeMs > staleMs) rmdirSync(lockDir);
+      } catch {
+        /* released meanwhile */
+      }
+      if (Date.now() - t0 > timeoutMs) throw new Error(`timed out waiting for the lock ${lockDir}`);
+      await new Promise((r) => setTimeout(r, 20 + Math.random() * 30));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    rmdirSync(lockDir);
+  }
+}
+
+/** In-process mutex (a remote tracker; one publisher host). */
+function mutex() {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(fn: () => Promise<T>): Promise<T> => {
+    const p = tail.then(fn, fn);
+    tail = p.catch(() => undefined);
+    return p;
+  };
 }
 
 // ---------------------------------------------------------------- local
@@ -73,6 +113,9 @@ export class LocalTracker implements Tracker {
   }
   private path(id: string) {
     return join(this.dir, `${id}.json`);
+  }
+  lock<T>(fn: () => Promise<T>): Promise<T> {
+    return withDirLock(join(this.dir, ".lock"), fn);
   }
   private all(): TrackedIssue[] {
     return readdirSync(this.dir)
@@ -96,7 +139,7 @@ export class LocalTracker implements Tracker {
     return this.all().filter((i) => i.component === component);
   }
   async create(n: NewIssue) {
-    const id = `${this.prefix}-${this.all().length + 1}`;
+    const id = `${this.prefix}-${this.all().reduce((m, i) => Math.max(m, Number(i.id.split("-").pop()) || 0), 0) + 1}`;
     const i: TrackedIssue = { id, title: n.title, body: n.body, signature: n.signature, component: n.component, state: "open", severity: n.severity, labels: n.labels, occurrences: [n.occurrence], comments: [], fingerprint: n.fingerprint };
     this.save(i);
     return i;
@@ -134,6 +177,7 @@ const META = /<!-- stamptrace (\{.*?\}) -->/s;
 
 export class GitHubTracker implements Tracker {
   readonly kind = "github";
+  readonly lock = mutex();
   constructor(
     private repo: string,
     private token = process.env.GITHUB_TOKEN ?? "",

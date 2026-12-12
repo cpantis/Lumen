@@ -1,0 +1,14 @@
+{
+  "_comment": "GS-I: second, non-perception component (state estimator, scripts/gen-estimator.ts, config/components/estimator.yaml). Answer key written from the generator's injected defects before running the pipeline on it.",
+  "component": "estimator",
+  "recording": "gen-estimator.ts --seconds 30 --faults all",
+  "faults": [
+    { "id": "E1", "what": "latency spike +180 ms for 0.5 s", "window_s": [6, 6.5], "topics": ["/estimator/odometry"], "category": "component" },
+    { "id": "E2", "what": "no output for 0.6 s", "window_s": [10, 10.6], "topics": ["/estimator/odometry"], "category": "component" },
+    { "id": "E3", "what": "5 outputs with NaN position", "window_s": [13, 13.1], "topics": ["/estimator/odometry"], "category": "component" },
+    { "id": "E4", "what": "1 s of a repeated pose and stamp", "window_s": [16, 17], "topics": ["/estimator/odometry"], "category": "component" },
+    { "id": "E5", "what": "half rate for 2 s", "window_s": [20, 22], "topics": ["/estimator/odometry"], "category": "component" },
+    { "id": "E6", "what": "one stamp 50 ms in the past", "window_s": [24.5, 24.52], "topics": ["/estimator/odometry"], "category": "component" }
+  ],
+  "expected": { "clusters": 6, "issues": 6, "issues_from_inputs": 0, "questions_about_absent_requirements": 0, "clean_issues": 0, "rerun_new_issues": 0 }
+}

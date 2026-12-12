@@ -9,9 +9,11 @@
  *
  *  1. Causal group of a topic: its FOV, joined with every topic linked to it by an exact
  *     input → output edge. A topic with neither stays alone (e.g. an IMU).
- *  2. A violation is *persistent* when it spans more than PERSISTENT_S (the whole recording, a
- *     per-topic summary): persistent and windowed violations never merge, because a
- *     whole-recording condition would otherwise swallow every local fault of its FOV.
+ *  2. A violation is *persistent* when it is a whole-recording condition: it spans more than
+ *     PERSISTENT_S and at least PERSISTENT_SHARE of the recording (a per-topic summary).
+ *     Persistent and windowed violations never merge, because a whole-recording condition
+ *     would otherwise swallow every local fault of its FOV. (A long local fault, e.g. 2 s at
+ *     half rate seen through a 1 s sliding window, stays windowed.)
  *  3. Two violations of the same group and the same kind (persistent / windowed) belong to one
  *     cluster when their time windows overlap, with a tolerance of 1.5 × the slowest median
  *     message period in the group (one missed message) and at least 100 ms. Transitive.
@@ -26,6 +28,7 @@ import type { RequirementResult, Violation } from "./requirements";
 import type { Analysis, Role, TopicData } from "./types";
 
 export const PERSISTENT_S = 2;
+export const PERSISTENT_SHARE = 0.5;
 const NS = 1e9;
 
 export interface ClusterMember {
@@ -108,7 +111,8 @@ export function clusterViolations(a: Analysis, results: RequirementResult[], r: 
     const p = Number.isFinite(t.rate.medianPeriodNs) ? t.rate.medianPeriodNs : 0;
     tolOf.set(g, Math.max(tolOf.get(g) ?? 0.1 * NS, 1.5 * p));
   }
-  const items = all.map((v, i) => ({ v, i, g: groupOf(v.topic), persistent: (v.endNs - v.startNs) / NS > PERSISTENT_S }));
+  const minPersistentNs = Math.max(PERSISTENT_S * NS, PERSISTENT_SHARE * (a.durationNs || 0));
+  const items = all.map((v, i) => ({ v, i, g: groupOf(v.topic), persistent: v.endNs - v.startNs > minPersistentNs }));
   items.sort((x, y) => (x.g < y.g ? -1 : x.g > y.g ? 1 : +x.persistent - +y.persistent || x.v.startNs - y.v.startNs || x.i - y.i));
   // sweep per (group, persistent): merge while the next start is within the running end + tolerance
   const clusters: Array<typeof items> = [];

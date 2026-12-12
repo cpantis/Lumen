@@ -120,7 +120,13 @@ export interface PublishResult {
   note: string;
 }
 
-export async function publish(items: PlanItem[], tracker: Tracker, component: string, rejected: Set<string>): Promise<PublishResult[]> {
+export function publish(items: PlanItem[], tracker: Tracker, component: string, rejected: Set<string>): Promise<PublishResult[]> {
+  // serialised per tracker, and re-checked inside the lock: the plan may be older than the
+  // tracker (G4 waited, or a parallel run created the issue meanwhile)
+  return tracker.lock(() => publishLocked(items, tracker, component, rejected));
+}
+
+async function publishLocked(items: PlanItem[], tracker: Tracker, component: string, rejected: Set<string>): Promise<PublishResult[]> {
   const out: PublishResult[] = [];
   const createdBySig = new Map<string, string>();
   for (const it of items) {
@@ -129,6 +135,14 @@ export async function publish(items: PlanItem[], tracker: Tracker, component: st
       continue;
     }
     const occText = `Occurrence in \`${it.occurrence.recording}\` (component ${it.occurrence.component_version || "unversioned"}, run ${it.occurrence.run}), window ${it.occurrence.window.persistent ? "the whole recording" : `${it.occurrence.window.start_s.toFixed(2)}–${it.occurrence.window.end_s.toFixed(2)} s`}.`;
+    if (it.action === "create" && !createdBySig.has(it.signature)) {
+      const meanwhile = (await tracker.search(it.signature, component)).find((i) => i.state === "open");
+      if (meanwhile) {
+        await tracker.comment(meanwhile.id, `New occurrence: ${occText}`, it.occurrence);
+        out.push({ cluster: it.cluster, action: "occurrence", issue: meanwhile.id, note: "the issue was created after this run's plan (parallel run or a waiting gate)" });
+        continue;
+      }
+    }
     if (it.action === "create") {
       const created: TrackedIssue = await tracker.create({ title: it.title, body: it.body, signature: it.signature, component, severity: it.severity, labels: ["stamptrace", ...(it.possible_duplicate_of ? ["possible-duplicate"] : [])], occurrence: it.occurrence, fingerprint: it.fingerprint });
       createdBySig.set(it.signature, created.id);

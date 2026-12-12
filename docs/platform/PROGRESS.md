@@ -8,7 +8,79 @@ Plan: `ANALYSIS.md` §6. Branch: `claude/friendly-hypatia-wcfxa8`. Each phase en
 | 0b – The core as a tool layer | **done, verified** |
 | 1 – One pipeline with agents | **done with the offline baseline, verified**; live-LLM run pending (needs the Q1 decision and a credential) |
 | 2 – Issues at scale | **done with the offline baseline and the local tracker, verified**; the exit criterion on real recordings is open (needs real data, Q2, Q3) |
-| 3 – Fleet scale | next |
+| 3 – Fleet scale | **done on one host, verified**; exit criterion met with a synthetic second component (see the exit-criterion note); real object storage, autoscaling across machines and frame anonymisation are open (need infrastructure, Q2, Q4) |
+
+---
+
+## Phase 3 – Fleet scale and regression across versions
+
+### Done
+
+| Item | Change | Files |
+|---|---|---|
+| Second, non-perception component | A state estimator: IMU 100 Hz + GNSS 5 Hz in, odometry 50 Hz out, stamped with the IMU sample it was computed from. Generator with six injectable defects (E1 latency spike, E2 output gap, E3 NaN pose, E4 frozen pose, E5 half rate, E6 stamp regression); a requirement set in the same format and catalogue; answer key GS-I written from the generator before running the pipeline on it. No camera, no point cloud, no field of view | `scripts/gen-estimator.ts`, `scripts/schemas.ts` (NavSatFix, Odometry), `config/components/estimator.yaml`, `eval/golden/gs-i/expected.json` |
+| Ingestion + object storage | `platform ingest <files\|dir>`: stored once by content (`recordings/<sha256>.mcap` + metadata: component, version, device, source, received_at, retention_until); a second ingestion of the same bytes is recognised; `queue` lists recordings without a run. A local directory stands in for a bucket, with the bucket's key layout | `src/platform/ingest.ts`, `scripts/platform.ts` |
+| Parallel workers | `platform batch --workers N`: a process pool runs the queue, each run stops at its gates. Publishing is serialised per tracker by a cross-process lock and re-checked inside it (an issue opened meanwhile by another run becomes an occurrence); tracker keys are allocated from the highest key | `scripts/platform.ts`, `src/platform/tracker.ts` (`withDirLock`), `src/platform/reconcile.ts` |
+| Gate decisions that survive parallel runs | G3 and G4 record what the decision covers (one key per judgement / issue text / reopen). A later state whose keys are a subset is still covered: a cluster that became a duplicate of an issue opened meanwhile, by signature rule, needs no new decision. Anything new (a new text, a new reopen, a Critical issue not approved before) asks again | `src/platform/orchestrator.ts` |
+| Retention + deletion cascade | `retention`: raw recordings past their date are deleted, derived artefacts stay. `delete-recording <sha> --by --reason`: raw file, cache entries, artefacts naming the recording, recording paths in runs; tracker occurrences keep only the hash and window | `src/platform/ingest.ts` |
+| Audit log (REQ-PLAT-SEC-002) | One JSON line per ingestion, read of a raw recording, gate decision, retention deletion and deletion request: who, when, what. `platform audit [--target]` | `ingest.ts`, `orchestrator.ts` |
+| Traceability (REQ-PLAT-TRC-001/003) | Every artefact carries the code commit (`GIT_COMMIT` / `GITHUB_SHA` / git); every run and tracker occurrence carries the recording's SHA-256 (was empty: the analysis runs without hashing) | `src/platform/store.ts`, `orchestrator.ts` |
+| Store index | `list(schema)` reads only that schema's artefacts (an index of markers, rebuilt once for an older store) instead of every artefact | `src/platform/store.ts` |
+| Version dashboard | `platform dashboard <component>`: verdict per requirement and version over all finished runs (symbol + word + colour, never colour alone, light and dark), the worst measurement with its limit and the reason of a FAIL, and per version: new issues (counted in the oldest version they occur in, whatever the processing order), occurrences, regressions. JSON (`lumen.dashboard/v1`) and a static HTML page | `src/platform/dashboard.ts` |
+
+### Defects found by the second component and the fleet runs (fixed)
+
+| Found by | Defect | Fix |
+|---|---|---|
+| estimator, E5 | A 2 s half-rate fault seen through a 1 s sliding window gave a 3.1 s violation, classed "persistent" by an absolute 2 s rule, so the one fault became two clusters (7 clusters for 6 faults) | persistent = longer than 2 s **and** at least half of the recording; 6 clusters for 6 faults; GS-A unchanged |
+| estimator, C5 | An issue named one requirement in "Expected" next to the limit of another (the writer took the first numeric evidence, whatever its requirement). Latent on the camera component too: 1 of 9 GS-A issues (C7), 0 after the fix | the writer pairs the headline requirement with its own evidence; a new acceptance check rejects a limit or measurement quoted next to another requirement |
+| estimator | The developer-question agent asked the estimator's owner about the depth-accuracy assumption of the camera component (assumptions were global) | an assumption applies where one of its requirements is in the active set (or to all when it names none) |
+| fleet batch | Every tracker occurrence had an empty recording hash | hash computed at ingestion (or on the first step) and carried by the run |
+| fleet batch, 4 workers | A run waited at G4 forever after its approval: a parallel run opened one of its issues, the plan changed, the content-bound approval no longer matched; the same at G3 (triage turned into "duplicate") | decisions cover a set of judgements; subsets stay covered (above); publish re-checks under the lock |
+| dashboard | "New" vs "occurrence" per version depended on the order parallel runs finished | counted in the oldest version an issue occurs in |
+
+### Effect (MEASURED)
+
+| Metric | Result | Gate |
+|---|---|---|
+| GS-I estimator: clusters / faults with exactly one | 6 / 6 of 6 | key 6 |
+| GS-I issues / clusters on input topics | 6 / 0 | key 6 / 0 |
+| GS-I evidence references / unresolved / limits next to another requirement | 78 / 0 / 0 | 0 / 0 |
+| GS-I questions about requirements the estimator does not have | 0 (was 1) | 0 |
+| GS-I re-run new issues / clean recording clusters + issues | 0 / 0 + 0 | 0 |
+| All Phase 1–2 metrics (GS-A, GS-C, GS-E…H) | unchanged, 21 of 21 | |
+| Fleet batch, 11 recordings, 2 components × 2 versions, 4 cores: 1 worker / 4 workers | 12.0–12.2 s / 4.6–4.7 s (≈ 2.6×) | |
+| Same batch: issues, duplicate signatures, occurrences, 1 vs 4 workers (3 repetitions at 4) | 15 / 0 / 32 in every run | identical |
+| Full evaluation time | 13 s | |
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `npm run typecheck` | 0 errors |
+| `npm test` | 223 passed, 8 skipped (were 214): +9 tests (estimator: 6 clusters for 6 faults, none persistent; end to end with the same agents, no out-of-scope question, recording hash set; A7 pairing in baseline and acceptance; ingestion, de-duplication, queue, retention, cascade and audit trail; store index and rebuild; 10 concurrent publishers open one issue; lock exclusive + stale takeover; G4 approval survives a parallel run; dashboard order independence) |
+| `npm run test:e2e` | 37 / 37 |
+| `npm run conformance` | 416 / 416 |
+| `npm run check:english` | 0 |
+| `npm run build` | OK |
+| `npm run eval` | 27 / 27 hard metrics (`eval/results/phase3-baseline.json`) |
+| Manual | ingest → batch (1 and 4 workers) → dashboard for both components (screenshots checked in light and dark) → `delete-recording` (raw gone, package removed, run redacted, audit trail ingest → read → delete) → `retention --now` (10 raw files removed, derived artefacts kept) |
+
+### Exit criterion of the phase
+
+"A second component runs end to end without code changes to the agents." **Met with a synthetic second component.** The estimator ran through the same pipeline (A1, A3, A5, A6, A7, A8, A9, gates, tracker, registry) with only a requirement file and a recording. One change was made in agent code during the phase, and it is not component-specific: the evidence-pairing fix in A7. The estimator found that defect, which also affected 1 of 9 issues of the camera component. The assumption scoping is orchestrator code. Not shown: a **real** second component, which needs recordings from another team.
+
+The stop criterion ("weekly volume small enough that Phase 2 covers it") needs Q4.
+
+### Known limits
+
+- **One host.** The worker pool runs processes on one machine; the tracker lock is a directory lock (a shared file system works, a multi-host deployment needs a lock service or the tracker's own conditional writes). The GitHub adapter has only an in-process mutex.
+- **No real object store or ingestion endpoint.** Ingestion is a CLI over a local directory with a bucket's key layout. Uploads from field devices need an HTTP endpoint with authentication, and Q2 decides where raw recordings may live.
+- **Frame anonymisation for displayed frames is not implemented.** It needs a face / licence-plate detection model, and Q2 decides whether it is required. DPIA support is limited to the audit log, retention and the deletion cascade.
+- The 30-day retention default is a placeholder until Q2.
+- The dashboard is a static page per component, rebuilt on demand. There are no alerts on trends.
+- Optional workflow engine: not done; the deterministic orchestrator plus the process pool covered the measured volume.
+- Still open from earlier phases: live LLM run (Q1 + key), GS-B (real recording), `platform provide`, Jira adapter.
 
 ---
 

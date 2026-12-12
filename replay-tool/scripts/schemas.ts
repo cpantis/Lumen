@@ -42,4 +42,22 @@ export const SCHEMAS: Record<string, string> = {
     POINTFIELD,
   ),
   "tf2_msgs/msg/TFMessage": join("geometry_msgs/TransformStamped[] transforms", TSTAMPED, HEADER, TIME, TRANSFORM, VEC3, QUAT),
+  "sensor_msgs/msg/NavSatFix": join(
+    "std_msgs/Header header\nNavSatStatus status\nfloat64 latitude\nfloat64 longitude\nfloat64 altitude\nfloat64[9] position_covariance\nuint8 position_covariance_type",
+    HEADER,
+    TIME,
+    "MSG: sensor_msgs/NavSatStatus\nint8 status\nuint16 service",
+  ),
+  "nav_msgs/msg/Odometry": join(
+    "std_msgs/Header header\nstring child_frame_id\ngeometry_msgs/PoseWithCovariance pose\ngeometry_msgs/TwistWithCovariance twist",
+    HEADER,
+    TIME,
+    "MSG: geometry_msgs/PoseWithCovariance\nPose pose\nfloat64[36] covariance",
+    "MSG: geometry_msgs/Pose\nPoint position\nQuaternion orientation",
+    "MSG: geometry_msgs/Point\nfloat64 x\nfloat64 y\nfloat64 z",
+    QUAT,
+    "MSG: geometry_msgs/TwistWithCovariance\nTwist twist\nfloat64[36] covariance",
+    "MSG: geometry_msgs/Twist\nVector3 linear\nVector3 angular",
+    VEC3,
+  ),
 };

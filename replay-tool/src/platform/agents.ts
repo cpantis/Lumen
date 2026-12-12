@@ -407,17 +407,32 @@ Your step: A7, issue writer. Turn the deterministic draft (artefact "draft") int
     if (!(d.topics ?? []).some((t: string) => title.includes(t)) && !title.includes(String(d.group ?? "\u0000").replace(/^fov:/, ""))) errs.push("title must name the topic or the field of view");
     if ((o.severity === "Critical" || o.severity === "Blocker") && !d.safety) errs.push(`severity ${o.severity} is reserved for safety requirements`);
     if (!o.steps.length) errs.push("steps are missing");
+    // a quoted limit or measurement belongs to one requirement: that requirement must be the one named in the same field
+    for (const f of ["expected", "actual"] as const) {
+      const rendered = resolveRefs(String(o[f] ?? ""), { draft: { body: d } }).rendered;
+      for (const m of String(o[f] ?? "").matchAll(/\{\{ev:draft#\/evidence\/(\d+)\/(?:limit|measured)/g)) {
+        const req = d.evidence?.[Number(m[1])]?.requirement;
+        const named = reqIds.filter((r) => rendered.includes(r));
+        if (req && named.length && !named.includes(req)) errs.push(`${f} quotes evidence of ${req} next to ${named.join(", ")}: name the requirement the value belongs to`);
+      }
+    }
     for (const f of ISSUE_FIELDS) if (!String(o[f] ?? "").trim()) errs.push(`${f} is empty`);
     errs.push(...textProblems({ ...Object.fromEntries(ISSUE_FIELDS.map((f) => [f, o[f]])), ...Object.fromEntries(o.steps.map((s, k) => [`steps[${k}]`, s])) }, { draft: { body: d } }));
     return errs;
   },
   baseline(i) {
     const d = i.draft;
-    const r0 = d.requirements[0];
+    // headline: the first requirement that has numeric evidence of its own, so that the
+    // requirement named in "expected" and the limit quoted next to it always belong together
+    const numeric = (x: any) => typeof x.limit === "number" && Number.isFinite(x.limit) && typeof x.measured === "number" && Number.isFinite(x.measured);
+    const ev = d.evidence as any[];
+    let rk = (d.requirements as any[]).findIndex((r) => ev.some((x) => x.requirement === r.id && numeric(x)));
+    if (rk < 0) rk = 0;
+    const r0 = d.requirements[rk];
     const severity: A7Output["severity"] = d.safety ? (d.window.persistent ? "Critical" : "Major") : "Minor";
     const imp = d.impact?.distance_m != null ? "about {{ev:draft#/impact/distance_m|fixed:1}} m walked without valid output (at {{ev:draft#/impact/speed_mps|fixed:1}} m/s)" : "for the whole recording (persistent)";
-    const ttl = "{{ev:draft#/requirements/0/title}}";
-    const e = (d.evidence as any[]).findIndex((x) => typeof x.limit === "number" && Number.isFinite(x.limit) && typeof x.measured === "number" && Number.isFinite(x.measured));
+    const ttl = `{{ev:draft#/requirements/${rk}/title}}`;
+    const e = ev.findIndex((x) => x.requirement === r0.id && numeric(x));
     const top = (k: number) => `{{ev:draft#/topics/${k}}}`;
     const whereRef = d.topics.length === 1 ? top(0) : "{{ev:draft#/group}}";
     return {

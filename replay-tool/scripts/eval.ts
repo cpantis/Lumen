@@ -285,6 +285,63 @@ async function gsC() {
   H("GS-C.clean-no-issue", s5.creates === 0 && s5.pkg.clusters.length === 0, `${s5.pkg.clusters.length} clusters, ${s5.creates} issues on the clean recording (derived)`);
 }
 
+/** GS-I: a second, non-perception component end to end, with the same agents and catalogue. */
+async function gsI() {
+  const key = JSON.parse(readFileSync(join(G, "gs-i", "expected.json"), "utf8"));
+  const dir = join(storeDir, "gs-i");
+  const store = new Store(dir);
+  const make = (name: string, faults: string) => {
+    const f = join(libDir, `estimator-${name}.mcap`);
+    if (!existsSync(f)) execFileSync("npx", ["tsx", join(ROOT, "scripts", "gen-estimator.ts"), f, "--seconds", "30", "--faults", faults], { cwd: ROOT, stdio: "ignore" });
+    return f;
+  };
+  const step = async (rec: string) => {
+    const run = newRun({ recording: rec, thresholds: join(ROOT, "config", "components", "estimator.yaml"), auto_approve: true, fault_library: libDir, component: key.component, component_version: "2.0", tracker: `local:${join(dir, "tracker")}` }, llm);
+    await advance(store, run, llm);
+    if (run.gates.G4?.status === "pending") {
+      approve(store, run.id, { gate: "G4", decision: "approved", by: "eval (simulated reviewer)" });
+      await advance(store, store.loadRun<Run>(run.id), llm);
+    }
+    const r = store.loadRun<Run>(run.id);
+    return { run: r, pkg: store.get(r.package_id!).payload as any };
+  };
+  const t0 = Date.now();
+  const a = await step(make("all", "all"));
+  const clusters: any[] = a.pkg.clusters;
+  const hit = (f: any) => clusters.filter((c) => !c.persistent && c.end_s >= f.window_s[0] - 0.05 && c.start_s <= f.window_s[1] + 0.05);
+  const perFault = key.faults.map((f: any) => ({ id: f.id, clusters: hit(f).map((c) => c.id) }));
+  const creates = (a.run.published ?? []).filter((p) => p.action === "create").length;
+  const inputs = new Set(a.pkg.contract?.topics?.filter((t: any) => t.role === "input").map((t: any) => t.topic) ?? ["/imu/data", "/gnss/fix"]);
+  const fromInputs = clusters.filter((c) => c.topics.some((t: string) => inputs.has(t))).length;
+  const active = new Set<string>(clusters.flatMap((c) => c.requirements));
+  const reqIds = new Set<string>((a.pkg.requirements ?? []).map((r: any) => r.id).concat([...active]));
+  const absent = (a.pkg.questions?.questions ?? []).filter((q: any) => q.links.some((l: string) => /^REQ-/.test(l) && !reqIds.has(l) && !l.startsWith("REQ-EST-"))).length;
+  let unresolved = 0, refs = 0, pairing = 0;
+  for (const it of a.pkg.issues ?? []) {
+    for (const f of ISSUE_FIELDS) {
+      const r = resolveRefs(String(it.issue?.[f] ?? ""), { draft: { body: it.draft } });
+      refs += r.refs.length;
+      unresolved += r.problems.length;
+    }
+  }
+  for (const it of a.pkg.issues ?? []) {
+    const m = String(it.issue?.expected ?? "").match(/evidence\/(\d+)\/limit/);
+    const named = String(resolveRefs(String(it.issue?.expected ?? ""), { draft: { body: it.draft } }).rendered).match(/REQ-[A-Z0-9-]+/)?.[0];
+    if (m && named && it.draft.evidence[Number(m[1])]?.requirement !== named) pairing++;
+  }
+  const again = await step(make("all", "all"));
+  const clean = await step(make("clean", "none"));
+  const againNew = (again.run.published ?? []).filter((p) => p.action === "create").length;
+  const cleanNew = (clean.run.published ?? []).filter((p) => p.action === "create").length;
+  metrics.gs_i = { component: key.component, clusters: clusters.length, per_fault: perFault, issues: creates, from_inputs: fromInputs, questions_about_absent_requirements: absent, refs, unresolved, pairing_errors: pairing, rerun_new_issues: againNew, clean_clusters: clean.pkg.clusters.length, clean_issues: cleanNew, seconds: +((Date.now() - t0) / 1000).toFixed(1) };
+  H("GS-I.clusters", clusters.length === key.expected.clusters && perFault.every((f: any) => f.clusters.length === 1), `${clusters.length} clusters (key ${key.expected.clusters}); ${perFault.filter((f: any) => f.clusters.length === 1).length}/${perFault.length} faults with exactly one`);
+  H("GS-I.issues", creates === key.expected.issues && fromInputs === 0, `${creates} issues (key ${key.expected.issues}), ${fromInputs} clusters on input topics`);
+  H("GS-I.refs+pairing", unresolved === 0 && pairing === 0, `${unresolved} unresolved of ${refs} references; ${pairing} limits quoted next to another requirement`);
+  H("GS-I.questions-scoped", absent === 0, `${absent} questions about requirements not in the estimator's set`);
+  H("GS-I.rerun-dedup", againNew === 0, `${againNew} new issues on a re-run (expected 0)`);
+  H("GS-I.clean-no-issue", cleanNew === 0 && clean.pkg.clusters.length === 0, `${clean.pkg.clusters.length} clusters, ${cleanNew} issues on the clean recording`);
+}
+
 async function main() {
   const store = new Store(storeDir);
   const run = newRun({ recording: "", thresholds: "", auto_approve: true }, llm);
@@ -294,6 +351,7 @@ async function main() {
   await gsF(store, run);
   await gsG(store, run, pkg);
   if (!args.includes("--no-gs-c")) await gsC();
+  if (!args.includes("--no-gs-i")) await gsI();
   const report = {
     schema: "lumen.eval/v1",
     llm: { kind: llm.kind, model: llm.model },
