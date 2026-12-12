@@ -122,12 +122,19 @@ export function pending(store: Store): RecordingMeta[] {
   return listRecordings(store).filter((m) => !m.deleted && existsSync(recordingPath(store, m.sha256)) && !used.has(m.sha256));
 }
 
-/** Removes the raw bytes of a recording and marks its metadata deleted (the metadata holds no personal data). */
+/**
+ * Removes the raw bytes of a recording and leaves a tombstone: the hash (so a re-upload is
+ * recognised), component, version, dates and who deleted it and why. The original file name and
+ * the device id may identify a person or a place, so they go with the recording.
+ */
 function removeRaw(store: Store, sha: string, by: string, reason: string, at: string) {
   const p = recordingPath(store, sha);
   if (existsSync(p)) unlinkSync(p);
   const m = recordingMeta(store, sha);
-  if (m) writeFileSync(metaPath(store, sha), JSON.stringify({ ...m, deleted: { at, by, reason } }, null, 2) + "\n");
+  if (m) {
+    const { device: _device, ...rest } = m;
+    writeFileSync(metaPath(store, sha), JSON.stringify({ ...rest, file_name: "(deleted)", deleted: { at, by, reason } }, null, 2) + "\n");
+  }
 }
 
 /** Deletes every raw recording whose retention date has passed. Derived artefacts stay. */

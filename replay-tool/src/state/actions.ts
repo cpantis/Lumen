@@ -5,6 +5,7 @@
 import defaultThresholds from "../../config/thresholds.yaml?raw";
 import { evaluate, parseThresholds, type EffectiveRoles, type RequirementResult } from "../core/requirements";
 import { firstAfter, lastAtOrBefore } from "../core/sync";
+import { allowedSource, integrityProblem } from "./platform-link";
 import { computeParity, type ParityReport } from "../core/parity";
 import { messageAt, stampOrder, timeOnBase } from "../core/timebase";
 import type { Analysis, Role, TopicData } from "../core/types";
@@ -322,7 +323,7 @@ export function columnPanels(a: Analysis, s: AppState = app.get()): { panels: Pa
  * Opens one MCAP file, or several consecutive parts of one recording (merged by log time;
  * parts are ordered by their first log time, whatever the order they were picked in).
  */
-export async function openFile(input: File | File[]): Promise<void> {
+export async function openFile(input: File | File[], opts: { expectSha256?: string } = {}): Promise<void> {
   const files = (Array.isArray(input) ? input : [input]).slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   const file = files.length === 1 ? files[0] : new File([], files.map((f) => f.name).join(" + "));
   Object.defineProperty(file, "size", { value: files.reduce((n, f) => n + f.size, 0) });
@@ -332,6 +333,14 @@ export async function openFile(input: File | File[]): Promise<void> {
   try {
     const s0 = app.get();
     const analysis = await worker.open(files, (phase, fraction) => app.set({ progress: { phase, fraction } }), s0.thresholds?.plausible_ranges);
+    // platform links: the integrity check runs before anything of the file is shown, and fails
+    // closed (no hash computed is a failure, not a pass)
+    const bad = integrityProblem(opts.expectSha256, analysis.sha256);
+    if (bad) {
+      worker.reset();
+      app.set({ phase: "error", error: bad, analysis: undefined, file: undefined, playing: false });
+      return;
+    }
     const saved = safeGet<Partial<AppState> & { overrides?: Overrides }>(perFile(analysis.sha256), {});
     const url0 = readUrl();
     const ov: Overrides = url0.overrides ?? saved.overrides ?? { roles: saved.roleOverrides, fovs: saved.fovOverrides };
@@ -395,15 +404,7 @@ export async function openDemo(): Promise<void> {
  * storage: `#?src=<url>&sha256=<hex>&t=…&view=…`. Only https: or the app's own origin; the
  * SHA-256 given by the platform is checked against the file actually analysed.
  */
-export function allowedSource(src: string, base = location.href): URL | null {
-  try {
-    const u = new URL(src, base);
-    if (u.protocol === "https:" || u.origin === new URL(base).origin) return u;
-  } catch {
-    /* not a URL */
-  }
-  return null;
-}
+export { allowedSource, integrityProblem };
 
 export async function openUrl(src: string, sha256?: string): Promise<void> {
   const u = allowedSource(src);
@@ -429,12 +430,7 @@ export async function openUrl(src: string, sha256?: string): Promise<void> {
       }
     const blob = reader ? new Blob(parts as BlobPart[]) : await res.blob();
     const name = decodeURIComponent(u.pathname.split("/").pop() || "recording.mcap");
-    await openFile(new File([blob], name));
-    const a = app.get().analysis;
-    if (sha256 && a && a.sha256 && a.sha256.toLowerCase() !== sha256.toLowerCase()) {
-      closeFile();
-      app.set({ phase: "error", error: `Integrity check failed: the downloaded recording has SHA-256 ${a.sha256.slice(0, 12)}…, the link expects ${sha256.slice(0, 12)}…. It was not opened.` });
-    }
+    await openFile(new File([blob], name), { expectSha256: sha256 });
   } catch (e) {
     app.set({ phase: "error", error: e instanceof Error ? e.message : String(e) });
   }
@@ -558,7 +554,7 @@ export function readUrl(): UrlState {
   const out: UrlState = {};
   if (h.has("t")) out.t = Number(h.get("t")) * 1e9;
   if (h.has("src")) out.src = h.get("src")!;
-  if (h.has("sha256") && /^[0-9a-f]{64}$/i.test(h.get("sha256")!)) out.sha256 = h.get("sha256")!;
+  if (h.has("sha256")) out.sha256 = h.get("sha256")!; // validated by integrityProblem (a malformed value refuses the file)
   if (h.has("view")) out.view = h.get("view")!;
   if (h.get("base") === "header" || h.get("base") === "log") out.base = h.get("base") as AppState["timeSource"];
   if (h.has("o")) {

@@ -22,9 +22,9 @@ Deschide apoi http://localhost:5173 și apasă **„Deschide înregistrarea demo
 |---|---|
 | `npm run dev` | server de dezvoltare (generează `public/demo.mcap`) |
 | `npm run build` | site static în `dist/` (typecheck + Vite) |
-| `npm test` | 240 de teste unitare, de integrare, de compatibilitate și cazul de referință GS-A (`eval/golden/synthetic-base/expected.json`); 8 sunt sărite fără înregistrarea reală (Vitest) |
+| `npm test` | 248 de teste unitare, de integrare, de compatibilitate și cazul de referință GS-A (`eval/golden/synthetic-base/expected.json`); 9 sunt sărite: 8 fără înregistrarea reală, 1 care rulează doar pe o mașină fără sandbox (Vitest). Testele încărcate rulează izolat (`scripts/sandbox/jail.sh`, namespaces Linux, fără rețea și fără acces la fișiere); unde gazda nu permite izolarea, nu sunt rulate deloc |
 | `npm run conformance` | cele 416 fișiere oficiale de conformitate MCAP |
-| `npm run test:e2e` | 37 de teste Playwright: fluxurile principale, modul platformă (înregistrare dintr-un link cu SHA-256), fiecare export (PNG, WebM, CSV, Markdown, raport JSON, ZIP de bug-uri), modul telefon, interfața EN și audit de accesibilitate axe-core în ambele teme |
+| `npm run test:e2e` | 43 de teste Playwright: fluxurile principale, modul platformă (înregistrare dintr-un link cu SHA-256), fiecare export (PNG, WebM, CSV, Markdown, raport JSON, ZIP de bug-uri), modul telefon, interfața EN și audit de accesibilitate axe-core în ambele teme |
 | `npm run test:all` | typecheck + unit + build + e2e |
 | `npm run inspect -- fișier.mcap [--schemas]` | inspectează o înregistrare reală: topicuri, tipuri, scheme, statistici, cauzalitate |
 | `npm run metrics -- fișier.mcap --out out/ [--junit junit.xml] [--gate derived\|derived-safety\|strict-safety\|none] [--no-consistency]` | artefacte versionate cu proveniență și `id` reproductibil: `metrics.json` (`lumen.metrics/v1`, cu consistența nor ↔ adâncime 2.3), `report-derived.json`, `report-strict.json` (`lumen.report/v1`), `clusters-<profil>.json` (încălcările grupate pe cauză), `issue-drafts-<profil>.json` + `figures/*.svg` (dovezile per problemă candidată), `impact.json` (2.5), opțional JUnit; codul de ieșire e poarta de CI (vezi [docs/ci](docs/ci/README.md)) |

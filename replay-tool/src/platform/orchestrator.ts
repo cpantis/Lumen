@@ -485,7 +485,8 @@ async function pipeline(store: Store, run: Run, llm: LlmClient) {
           title: x.rendered?.title ?? known.find((i) => i.issue_id === x.of)?.title ?? k.id,
           body: x.rendered ? issueBody(x.rendered, x.deep_link) : "",
           fingerprint: { group: k.group, persistent: k.persistent, requirements: k.requirements, topics: k.topics },
-          occurrence: { recording_sha256: recSha, recording: a.fileName, run: run.id, component_version: c.component_version ?? "", window: { start_s: k.start_s, end_s: k.end_s, persistent: k.persistent }, at: new Date().toISOString() },
+          // the tracker is outside the deletion cascade: it gets the content hash, never the original file name
+          occurrence: { recording_sha256: recSha, recording: recSha ? `${recSha.slice(0, 12)}….mcap` : "(not hashed)", run: run.id, component_version: c.component_version ?? "", window: { start_s: k.start_s, end_s: k.end_s, persistent: k.persistent }, at: new Date().toISOString() },
         };
       });
     items = await planIssues(cands, tracker, component, c.component_version ?? "");
@@ -576,8 +577,9 @@ function escalate(run: Run, agent: string, step: AgentStep) {
 export function render(issue: A7Output, draft: unknown): Record<string, string> {
   const art = { draft: { body: draft } };
   const out: Record<string, string> = {};
-  for (const f of ISSUE_FIELDS) out[f] = resolveRefs(String(issue[f]), art).rendered;
-  out.steps = issue.steps.map((s, k) => `${k + 1}. ${resolveRefs(s, art).rendered}`).join("\n");
+  // strings from the data (topic names, groups) are rendered inert for Markdown and the tracker
+  for (const f of ISSUE_FIELDS) out[f] = resolveRefs(String(issue[f]), art, undefined, { markdownStrings: true }).rendered;
+  out.steps = issue.steps.map((s, k) => `${k + 1}. ${resolveRefs(s, art, undefined, { markdownStrings: true }).rendered}`).join("\n");
   out.severity = issue.severity;
   return out;
 }

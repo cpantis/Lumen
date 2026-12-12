@@ -81,7 +81,18 @@ function format(v: number | string, fmt: string | undefined): string | undefined
   return undefined;
 }
 
-export function resolveRefs(text: string, artefacts: Record<string, Artefact>, allowed: RegExp[] = DEFAULT_ALLOWED): ResolveResult {
+/**
+ * A string value from data (a topic name comes from the recording, so from anyone) rendered into
+ * Markdown: plain words stay as they are; anything Markdown or a tracker could act on (mentions,
+ * links, HTML, emphasis, line breaks) becomes an inline code span, where it is inert text.
+ */
+export function markdownData(v: string): string {
+  if (/^[A-Za-z0-9 /_.,:;+=%°()\-]*$/.test(v)) return v;
+  const flat = v.replace(/[\r\n\t]+/g, " ").replace(/`/g, "'");
+  return "`" + flat + "`";
+}
+
+export function resolveRefs(text: string, artefacts: Record<string, Artefact>, allowed: RegExp[] = DEFAULT_ALLOWED, opts: { markdownStrings?: boolean } = {}): ResolveResult {
   const problems: RefProblem[] = [];
   const refs: ResolvedRef[] = [];
   // 1. bare numbers: blank out references and allowed identifiers, then look for digits
@@ -118,7 +129,8 @@ export function resolveRefs(text: string, artefacts: Record<string, Artefact>, a
       problems.push({ kind: "not-a-value", at, text: whole, message: `"${pointer}" in ${name} is ${r.value === null ? "null" : Array.isArray(r.value) ? "an array" : typeof r.value}, not a number or a string` });
       return whole;
     }
-    const out = format(r.value as number | string, fmt);
+    const formatted = format(r.value as number | string, fmt);
+    const out = formatted !== undefined && opts.markdownStrings && typeof r.value === "string" ? markdownData(formatted) : formatted;
     if (out === undefined) {
       problems.push({ kind: "bad-format", at, text: whole, message: `format "${fmt}" does not apply to ${typeof r.value} ${JSON.stringify(r.value)} (formats: fixed:N, pct[:N], ms[:N], s[:N], int)` });
       return whole;

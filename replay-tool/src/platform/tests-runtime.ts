@@ -124,24 +124,32 @@ async function runBuiltin(t: TestCase, recording: string): Promise<TestResult[]>
   return [{ test_case_id: t.id, requirement_id: t.requirement_ids[0], status, violations: r.violations.map((v) => ({ topic: v.topic, t_start_s: +(v.startNs / 1e9).toFixed(6), t_end_s: +(v.endNs / 1e9).toFixed(6), message: v.message })), ...(status === "NOT_TESTABLE" ? { note: r.summary } : {}) }];
 }
 
-const SANDBOX = (() => {
+const JAIL = join(ROOT, "scripts", "sandbox", "jail.sh");
+/** "full": own network and file system (jail.sh); "none": the host could not create the namespaces. */
+const SANDBOX: "full" | "none" = (() => {
   try {
-    execFileSync("unshare", ["-rn", "true"], { stdio: "ignore" });
-    return true;
+    execFileSync("unshare", ["-rnm", "true"], { stdio: "ignore" });
+    return "full";
   } catch {
-    return false;
+    return "none";
   }
 })();
+/** Uploaded code runs without isolation only when the operator says so (e.g. CI running the repository's own golden tests). */
+const ALLOW_UNSANDBOXED = process.env.STAMPTRACE_ALLOW_UNSANDBOXED_TESTS === "1";
 
 function runPython(t: TestCase, recording: string): TestResult[] {
   const out = mkdtempSync(join(tmpdir(), "st-test-"));
   try {
     const tc = join(out, "test_case.json");
     writeFileSync(tc, JSON.stringify(t));
-    const cmd = ["prlimit", "--as=2147483648", "--cpu=120", "--nproc=64", "python3", "-I", t.script!, "--recording", resolve(recording), "--test-case", tc, "--out", out];
-    const argv = SANDBOX ? ["unshare", "-rn", ...cmd] : cmd;
-    const p = spawnSync(argv[0], argv.slice(1), { timeout: 180_000, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: out, LANG: "C.UTF-8" }, encoding: "utf8" });
+    const limits = ["prlimit", "--as=2147483648", "--cpu=120", "--nproc=64"];
     const fail = (status: TestResult["status"], note: string): TestResult[] => [{ test_case_id: t.id, requirement_id: t.requirement_ids[0], status, violations: [], note }];
+    if (SANDBOX === "none" && !ALLOW_UNSANDBOXED) return fail("NOT_TESTABLE", "no sandbox on this host (unshare -rnm failed): uploaded code is not run without network and file-system isolation (set STAMPTRACE_ALLOW_UNSANDBOXED_TESTS=1 only for trusted tests)");
+    const argv =
+      SANDBOX === "full"
+        ? ["unshare", "-rnm", "sh", JAIL, resolve(recording), resolve(t.script!), tc, out, "--", ...limits]
+        : [...limits, "python3", "-I", t.script!, "--recording", resolve(recording), "--test-case", tc, "--out", out];
+    const p = spawnSync(argv[0], argv.slice(1), { timeout: 180_000, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/out", LANG: "C.UTF-8" }, encoding: "utf8" });
     if (p.error) return fail("ERROR", `could not start: ${p.error.message}`);
     if (p.status === 2) return fail("NOT_TESTABLE", (p.stderr || "exit 2").slice(-500));
     if (p.status !== 0) return fail("ERROR", `exit ${p.status ?? p.signal}: ${(p.stderr || "").slice(-500)}`);

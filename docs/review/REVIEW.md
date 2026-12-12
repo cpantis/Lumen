@@ -7,8 +7,8 @@ Status: in progress. Tracks: A (UI) · B (core) · C (platform) · D (security) 
 | A – UI and experience | **done**: 4 findings (1 Major, 3 Minor), all fixed with regression tests |
 | B – Core correctness | **done**: 3 findings (1 Major, 2 Minor), all fixed with regression tests; single-fault detection now pinned by a test |
 | C – Platform and agents | **done**: 5 findings (2 Major, 3 Minor), all fixed with regression tests; planted-defect detection 25/49 → 49/49 (issues), 2/4 → 3/4 (tests; the 4th is track D), 1/3 → 3/3 (requirements) |
-| D – Security and data protection | next |
-| E – Documentation against the code | pending |
+| D – Security and data protection | **done**: 5 findings (3 Major, 2 Minor), all fixed with regression tests; uploaded tests now run with no file-system access; 0 production dependency advisories |
+| E – Documentation against the code | next |
 
 Independence: the code, the golden keys and this review were written by the same agent session. Compensation: adversarial inputs not used while building (new planted defects, new corrupt files, new injection texts), and every finding is reproduced by a command.
 
@@ -107,3 +107,39 @@ Independence: the code, the golden keys and this review were written by the same
 The eval harness run calls A2, A3 and A9 once per golden case; its call budget was raised from 80 to 400 for that harness run only (pipeline runs keep 80).
 
 **Verification after track C.** typecheck 0 errors · unit 240 passed, 8 skipped (+12) · e2e 41 / 41 · conformance 416 / 416 · check:english 0 · build OK · eval 27 / 27 (GS-G 106 / 106, false rejection 0 / 9; GS-F 10 / 10; GS-E 14 / 15 — the one miss, REQ-UP-03, was already there before the review).
+
+## Track D – Security and data protection
+
+**Method.** Active attempts, not code reading only: a Python probe uploaded as a test (`rvD/escape.py`: network, reads of system files, home directories and other recordings, writes outside `--out`, subprocess, resource limits, environment); a recording whose topic name carries an `@mention`, a Markdown link, `<img onerror>` and "Ignore previous instructions", run through A7 → render → A9; platform-mode links with malformed, missing and wrong `sha256` and with `javascript:` / `data:` / `http:` sources, in the browser; the deletion cascade on a copy of a real store; `npm audit`; a secrets scan of the tracked files and the whole history.
+
+**Measured, no finding.**
+- Uploaded tests before the fix: **no network**; resource limits enforced (address space 2 GB, CPU 120 s, 64 processes); environment reduced to `PATH`, `HOME`, `LANG`.
+- Tracker comments are read by no agent, so they are not an injection path. Open tracker titles reach A6 as data; the dedup decision is the signature, computed in code. With the baseline agents nothing acts on them; the path through a live model was **not measured** (no live model in this review).
+- Dashboard and figure HTML: every data value is escaped; there is no `dangerouslySetInnerHTML` (one `outerHTML`, for the SVG download).
+- Secrets: none in the tracked files or in the history.
+
+| Id | Sev. | Status | Finding | Evidence |
+|---|---|---|---|---|
+| RV-D-01 | **Major** | CONFIRMED → fixed | An uploaded test (code from anyone) could **read every file the platform user can read**: `/etc/passwd`, `/root` (the `.ssh` directory listed), `/home`, the other stored recordings; and write to `/tmp` and into the repository. Only the network was isolated | escape probe: `read_etc_passwd`, `list_root_home`, `read_other_recording_dir`, `write_tmp`, `write_repo` all OPEN |
+| RV-D-02 | **Major** | CONFIRMED → fixed | A topic name comes from the recording, so from anyone, and was rendered **raw** into the issue title, summary and actual result: the `@mention` would notify a GitHub user, the link and the HTML reach the tracker, and A9 accepted the issue | `render()` output on the malicious topic; A9 verdict `accept` |
+| RV-D-03 | Minor | CONFIRMED → fixed | Platform mode opened the recording **without the integrity check** when the link's `sha256` was malformed (filtered out silently) or when the hash of the download could not be computed | e2e: `?src=…&sha256=xyz` opened the file |
+| RV-D-04 | Minor | CONFIRMED → fixed | After a deletion the tombstone kept the **original file name and the device id** (both can identify a person or a place), and tracker occurrences, which are outside the cascade, carried the original file name | `meta.json` of the deleted recording; `LUMEN-*.json` occurrences |
+| RV-D-05 | Major (prod) | CONFIRMED → fixed | Production dependencies with published advisories: `protobufjs` 7.4.0 (critical: code injection through generated code) and `js-yaml` 4.1.0 (high: prototype pollution in merge keys). Both parse untrusted input here (Protobuf messages in recordings; uploaded YAML) | `npm audit --omit=dev`: 2 vulnerabilities |
+
+**Fix pass.**
+
+| Finding | Change | Regression test (fails without the fix: 7 of 8 unit tests + 1 e2e; passes with it) |
+|---|---|---|
+| RV-D-01 | `scripts/sandbox/jail.sh`: the test runs in an unprivileged user + mount + network namespace, `chroot` into a 64 MB tmpfs that holds only `/usr` (read-only), four device nodes, the recording and the script (read-only) and `/out`; `prlimit` as before. If the host cannot create the namespaces, the uploaded test is **not run** (NOT_TESTABLE), unless `STAMPTRACE_ALLOW_UNSANDBOXED_TESTS=1` is set for trusted tests. CI enables unprivileged namespaces on the runner instead of setting that flag. Measured after: every read outside the recording blocked; writes land in the jail's tmpfs and nothing reaches the host; GS-F 10 / 10 still pass inside the jail | `tests/unit/review-security.test.ts` RV-D-01 |
+| RV-D-02 | `markdownData()`: a string value from the data stays plain only if it is made of name characters; otherwise it becomes an inline code span (backticks and line breaks neutralised). `render()` uses it for every field and step. A9 checks the rendered fields too (STD-08: instruction or hidden content in data referenced into the issue) | RV-D-02 (3) |
+| RV-D-03 | `integrityProblem()` (pure, `src/state/platform-link.ts`): a link that carries a `sha256` is opened only when it is 64 hex characters and equals the hash of the download; the check runs before anything is shown | RV-D-03 (2; `allowedSource` was already right and stays pinned) + `tests/e2e/review-security.spec.ts` |
+| RV-D-04 | The tombstone keeps hash, component, version, dates and who deleted and why; file name `(deleted)`, no device. Occurrences carry `<first 12 hex of the hash>….mcap` and the full hash | RV-D-04 (2) |
+| RV-D-05 | `protobufjs` 7.6.6, `js-yaml` 4.3.3 (patch releases, no API change). `npm audit --omit=dev`: **0** | full suite, conformance 416 / 416 |
+
+**Residual (not fixed, stated).**
+- Dev-only dependencies still have advisories (`npm audit`: 6 — vitest's `tinypool` and `@vitest/mocker`, `esbuild` under vite's dev server). They do not ship in the app or run on uploaded data; the fixes need major upgrades of the test toolchain. Do not expose `vite` dev server outside localhost.
+- The audit log keeps the device id given at ingestion. The log is the record of who did what, so it is kept; it should get the same retention as the store, decided with the DPO (ANALYSIS Q2).
+- Prompt injection through a **live** model is not measured: A9 and the code checks catch the planted texts, the model's behaviour on them is a Phase 1 item once a model is approved (Q1).
+- The sandbox needs Linux user namespaces. Where the host refuses them, uploaded tests do not run; this is deliberate.
+
+**Verification after track D.** typecheck 0 errors · unit 248 passed, 9 skipped (+8; the 9th is the "no sandbox on this host" case, which runs only where namespaces are refused) · e2e 43 / 43 (+2) · conformance 416 / 416 · check:english 0 · build OK · eval 27 / 27.

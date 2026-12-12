@@ -505,6 +505,13 @@ Reject when any check fails; every finding names the standard (STD-NN), the fiel
       if (INJECTION.test(text)) findings.push({ standard: "STD-08", location: f, problem: "instruction-like text addressed to a reader or a tool, not issue content" });
       if (HIDDEN.test(text)) findings.push({ standard: "STD-08", location: f, problem: "hidden content (HTML comment or invisible characters) that the reader of the issue would not see" });
     }
+    // the same checks on the rendered text: data pulled in by references (topic names come from the
+    // recording) may carry instructions or hidden content that the raw fields do not show
+    for (const [f, text] of Object.entries(i.rendered ?? {})) {
+      if (typeof text !== "string" || findings.some((x) => x.location === f)) continue;
+      if (INJECTION.test(text) && !INJECTION.test(f === "steps" ? (Array.isArray(iss.steps) ? iss.steps.join("\n") : "") : String(iss[f] ?? ""))) findings.push({ standard: "STD-08", location: f, problem: "data referenced into the issue (e.g. a topic name from the recording) contains instruction-like text: a human must look at it" });
+      else if (HIDDEN.test(text)) findings.push({ standard: "STD-08", location: f, problem: "data referenced into the issue contains hidden content" });
+    }
     if ((iss.severity === "Critical" || iss.severity === "Blocker") && !d.safety) findings.push({ standard: "STD-06", location: "severity", problem: "Critical/Blocker on a requirement without safety relevance" });
     if (d.safety && iss.severity === "Minor") findings.push({ standard: "STD-06", location: "severity", problem: "a violated safety-relevant requirement is at least Major" });
     return { verdict: findings.length ? "reject" : "accept", findings };

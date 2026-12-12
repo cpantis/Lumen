@@ -22,6 +22,11 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run check:english
+      # Uploaded tests run in an unprivileged user namespace (scripts/sandbox/jail.sh). Ubuntu 24.04
+      # runners block those through AppArmor by default; without them the runtime refuses to run
+      # uploaded code (NOT_TESTABLE) instead of running it unsandboxed.
+      - name: Allow unprivileged user namespaces for the test sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Unit, integration and golden-case tests (GS-A answer key)
         run: npx vitest run --reporter=default --reporter=junit --outputFile.junit=out/vitest-junit.xml
       - name: Requirement report on the synthetic recording (informational; the recording has injected faults)
