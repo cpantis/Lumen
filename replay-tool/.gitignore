@@ -12,3 +12,8 @@ fixtures/lumen/
 # platform (Phase 1) local state
 .stamptrace-cache/
 .stamptrace-store/
+
+# outputs of npm run crosscheck when run from the project folder
+crosscheck.csv
+crosscheck.md
+verification.json
