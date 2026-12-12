@@ -297,7 +297,11 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
           if (d > win) V(t.topic, t.log[i - 1], t.log[i], NS_PER_S / d, min, "Hz", `no message for ${(d / NS_PER_MS).toFixed(0)} ms`);
         }
         if (!Number.isFinite(worst)) worst = t.rate.meanHz;
-        perTopic.push({ topic: t.topic, verdict: worst >= min ? "PASS" : "FAIL", measured: worst, limit: min, unit: "Hz", note: `mean ${t.rate.meanHz.toFixed(2)} Hz` });
+        // fewer than two messages: no interval, so the mean rate is undefined; measure the count
+        // over the recording instead (never a NaN as evidence)
+        const short = !Number.isFinite(worst);
+        if (short) worst = t.count / Math.max(a.durationNs / NS_PER_S, 1e-9);
+        perTopic.push({ topic: t.topic, verdict: worst >= min ? "PASS" : "FAIL", measured: worst, limit: min, unit: "Hz", note: short ? `${t.count} message(s) in ${(a.durationNs / NS_PER_S).toFixed(2)} s of recording` : `mean ${t.rate.meanHz.toFixed(2)} Hz` });
       }
       break;
     }

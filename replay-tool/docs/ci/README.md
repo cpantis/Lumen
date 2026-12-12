@@ -17,6 +17,8 @@ npx tsx scripts/metrics-cli.ts recording.mcap --thresholds my-component.yaml \
 | `strict-safety` | a safety-critical requirement of the strict profile fails | release gate: "ready for the product" (waivers are a human decision) |
 | `none` | never (only a broken run exits ≠ 0) | reporting only |
 
+Every gate except `none` also exits 1 on a **safety-critical requirement that selected no topic** (N/A with nothing evaluated, printed as `unverified safety requirement(s)`): nothing in the recording verified it, e.g. the component's output channel exists but has no message, or the requirement set does not fit the recording. Channels declared without any message are printed as `warning:` lines.
+
 Exit code 2 = usage error or invalid thresholds file (unknown key, unknown kind, a parameter
 that no rule reads, a required parameter missing, a wrong type or a value out of range: such a
 file is rejected instead of silently ignored). The catalogue of kinds and parameter schemas:

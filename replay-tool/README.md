@@ -22,7 +22,7 @@ Deschide apoi http://localhost:5173 și apasă **„Deschide înregistrarea demo
 |---|---|
 | `npm run dev` | server de dezvoltare (generează `public/demo.mcap`) |
 | `npm run build` | site static în `dist/` (typecheck + Vite) |
-| `npm test` | 223 de teste unitare, de integrare, de compatibilitate și cazul de referință GS-A (`eval/golden/synthetic-base/expected.json`); 8 sunt sărite fără înregistrarea reală (Vitest) |
+| `npm test` | 228 de teste unitare, de integrare, de compatibilitate și cazul de referință GS-A (`eval/golden/synthetic-base/expected.json`); 8 sunt sărite fără înregistrarea reală (Vitest) |
 | `npm run conformance` | cele 416 fișiere oficiale de conformitate MCAP |
 | `npm run test:e2e` | 37 de teste Playwright: fluxurile principale, modul platformă (înregistrare dintr-un link cu SHA-256), fiecare export (PNG, WebM, CSV, Markdown, raport JSON, ZIP de bug-uri), modul telefon, interfața EN și audit de accesibilitate axe-core în ambele teme |
 | `npm run test:all` | typecheck + unit + build + e2e |

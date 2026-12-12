@@ -49,36 +49,41 @@ def read(paths):
     log = defaultdict(list)
     stamp = defaultdict(list)
     types = {}
+    encodings = {}
     first = None
     factory = DecoderFactory()
     decoders = {}
     for p in paths:
         with open(p, "rb") as f:
-            reader = make_reader(f)
+            reader = make_reader(f, validate_crcs=True)  # a damaged chunk must not be decoded as data
             for schema, channel, message in reader.iter_messages(log_time_order=True):
                 t = channel.topic
                 types[t] = schema.name if schema else ""
+                encodings[t] = channel.message_encoding
                 log[t].append(message.log_time)
                 st = None
                 if channel.message_encoding == "cdr" and schema is not None:
                     key = (channel.id, schema.id)
                     if key not in decoders:
                         decoders[key] = factory.decoder_for(channel.message_encoding, schema)
-                    ros = decoders[key](message.data)
+                    ros = decoders[key](message.data) if decoders[key] else None  # schema encoding without a decoder
                     h = getattr(ros, "header", None)
                     if h is not None:
                         st = h.stamp.sec * 1_000_000_000 + h.stamp.nanosec
                 elif channel.message_encoding == "json":
                     h = json.loads(message.data).get("header") if message.data[:1] == b"{" else None
-                    if isinstance(h, dict) and isinstance(h.get("stamp"), dict):
-                        st = int(h["stamp"].get("sec", 0)) * 1_000_000_000 + int(h["stamp"].get("nanosec", h["stamp"].get("nsec", 0)))
+                    ts = h.get("stamp") if isinstance(h, dict) else None
+                    if ts is None and message.data[:1] == b"{":  # Foxglove schemas: top-level "timestamp"
+                        ts = json.loads(message.data).get("timestamp")
+                    if isinstance(ts, dict):
+                        st = int(ts.get("sec", 0)) * 1_000_000_000 + int(ts.get("nanosec", ts.get("nsec", 0)))
                 stamp[t].append(st)
                 first = message.log_time if first is None else min(first, message.log_time)
     for t in log:  # stable sort by log time (parts may interleave)
         order = sorted(range(len(log[t])), key=lambda i: log[t][i])
         log[t] = [log[t][i] for i in order]
         stamp[t] = [stamp[t][i] for i in order]
-    return log, stamp, types, first
+    return log, stamp, types, first, encodings
 
 
 def pct(values, q):
@@ -142,7 +147,17 @@ def main():
         subprocess.run(cmd, check=True, cwd=os.path.dirname(here))
     st = json.load(open(st_path))
 
-    log, stamp, types, first_log = read(a.mcap)
+    try:
+        log, stamp, types, first_log, encodings = read(a.mcap)
+    except Exception as e:  # damaged or truncated file: the independent reader cannot see what StampTrace skipped
+        print(f"NOT CHECKED: the independent reader cannot read the recording ({type(e).__name__}: {str(e)[:120]}).")
+        print("StampTrace reads damaged and truncated recordings partially; that path has no independent check here.")
+        sys.exit(2)
+
+    def undecodable(topic):  # header stamps the independent reader cannot decode (e.g. ROS 1, Protobuf)
+        return any(x is None for x in stamp[topic])
+
+    skipped = []
     t0 = int(st["first_log_time_ns"])
     rows = []
 
@@ -169,7 +184,10 @@ def main():
         cmp(f"{topic}: rate log (Hz)", s["rate_log_hz"], L["rate"], "hz")
         cmp(f"{topic}: max interval log (ms)", s["max_interval_log_ms"], L["max_ms"], "ms")
         cmp(f"{topic}: gaps log (> 1.5 x median)", len(s["gaps_log"]), L["gaps"], "count")
-        if s["has_header"]:
+        if s["has_header"] and undecodable(topic):
+            rows.append((f"{topic}: header stamps", "decoded", f"not decodable ({encodings[topic]})", "", "NOT CHECKED"))
+            skipped.append(topic)
+        elif s["has_header"]:
             S = iv_stats(stamp[topic])
             cmp(f"{topic}: unique stamps", s["unique_stamps"], S["n"], "count")
             cmp(f"{topic}: rate stamp (Hz)", s["rate_stamp_hz"], S["rate"], "hz")
@@ -183,6 +201,9 @@ def main():
             rows.append((f"{out}: trigger", o["trigger"], overrides[out], "", "MISMATCH"))
         else:
             rows.append((f"{out}: trigger", o["trigger"], trig, "", "OK"))
+        if undecodable(out) or (trig in stamp and undecodable(trig)):
+            rows.append((f"{out}: latencies", "computed", "stamps not decodable", "", "NOT CHECKED"))
+            continue
         e2e = [l - s for l, s in zip(log[out], stamp[out]) if s is not None]
         E = summary(e2e)
         for k in ("n", "p50_ms", "p95_ms", "p99_ms", "max_ms"):
@@ -210,7 +231,8 @@ def main():
             else:
                 print(f"--- {rel}: not found")
 
-    bad = [r for r in rows if r[4] != "OK"]
+    bad = [r for r in rows if r[4] == "MISMATCH"]
+    unchecked = [r for r in rows if r[4] == "NOT CHECKED"]
     width = max(len(str(r[0])) for r in rows)
     lines = [f"| quantity | StampTrace | independent | diff | result |", "|---|---|---|---|---|"] + [f"| {r[0]} | {r[1]} | {r[2]} | {r[3]} | {r[4]} |" for r in rows]
     for r in rows:
@@ -221,7 +243,7 @@ def main():
         w = csv.writer(f)
         w.writerow(["quantity", "stamptrace", "independent", "diff", "result"])
         w.writerows(rows)
-    print(f"\n{len(rows)} quantities compared, {len(bad)} MISMATCH")
+    print(f"\n{len(rows) - len(unchecked)} quantities compared, {len(bad)} MISMATCH, {len(unchecked)} NOT CHECKED")
     sys.exit(1 if bad else 0)
 
 

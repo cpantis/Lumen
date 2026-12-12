@@ -24,6 +24,8 @@
  *   --gate derived-safety      1 when a safety-critical derived requirement fails (merge gate)
  *   --gate strict-safety       1 when a safety-critical strict requirement fails (release gate)
  *   --gate none                0 unless the run itself fails
+ * Every gate except none also fails on a safety-critical requirement that selected no topic
+ * (N/A with nothing evaluated): nothing in the recording verified it.
  *   2 = usage error or invalid thresholds file.
  */
 import { execFileSync } from "node:child_process";
@@ -134,8 +136,14 @@ if (reqFile) {
   for (const r of rows) console.log(`${r.id.padEnd(16)} ${r.topic.padEnd(34)} ${r.operator} ${r.threshold} ${r.unit}`.padEnd(70) + ` measured: ${r.measured !== undefined ? `${+r.measured.toFixed(4)} ${r.unit}` : `not computed here (${r.notComputed})`}`);
 }
 
-const fails = (p: "derived" | "strict", safetyOnly: boolean) => results[p].filter((r) => r.verdict === "FAIL" && (!safetyOnly || r.safety));
+// A safety-critical requirement that selected no topic at all was not verified by anything
+// (wrong requirement set, or the component published nothing): a gate must not pass it.
+const unverified = (p: "derived" | "strict") => results[p].filter((r) => r.safety && r.verdict === "N/A" && r.perTopic.length === 0);
+const fails = (p: "derived" | "strict", safetyOnly: boolean) => [...results[p].filter((r) => r.verdict === "FAIL" && (!safetyOnly || r.safety)), ...unverified(p)];
 const gating = gate === "derived" ? fails("derived", false) : gate === "derived-safety" ? fails("derived", true) : gate === "strict-safety" ? fails("strict", true) : [];
+for (const w of analysis.warnings) console.log(`warning: ${w}`);
+const unv = unverified(gate === "strict-safety" ? "strict" : "derived");
+if (unv.length) console.log(`unverified safety requirement(s), no topic selected: ${unv.map((r) => r.id).join(", ")}`);
 console.log(`\nsha256 ${analysis.sha256}\ncommit ${commit}${dirty ? " (uncommitted changes)" : ""} · thresholds ${provenance.thresholds_sha256!.slice(0, 12)}\nResults written to ${outDir}/`);
 console.log(`gate ${gate}: ${gating.length ? `FAIL (${gating.map((r) => r.id).join(", ")})` : "PASS"}`);
 process.exit(gating.length ? 1 : 0);
