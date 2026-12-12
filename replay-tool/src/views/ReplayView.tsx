@@ -49,7 +49,7 @@ function LatencyStrip() {
     <div style={{ borderBottom: "1px solid var(--border)", padding: "4px 12px", background: "var(--surface)" }} data-tour="latency" data-testid="latency-strip">
       <div className="row small wrap">
         <button className="btn sm ghost" onClick={() => setOpen(!open)} aria-expanded={open}>
-          {open ? "▾" : "▸"} Live latency
+          {open ? "▾" : "▸"} {tr("Latență live")}
         </button>
         <select className="input" style={{ minHeight: 26 }} value={ch.id} onChange={(ev) => setSelId(ev.target.value)} aria-label="Latency chain">
           {chains.map((c) => (
@@ -62,7 +62,9 @@ function LatencyStrip() {
           {fmt.ms(lat)}
         </span>
         <span className="muted" data-tip={`Distance the user walks during this latency: latency × ${speed.toFixed(2)} m/s (${a.motion.method === "assumed" ? "assumed walking speed, no IMU estimate" : `estimated from ${a.motion.imuTopic}`})`}>
-          ≈ {fmtDistance(distanceM(lat, speed))} walked at {speed.toFixed(1)} m/s{a.motion.method === "assumed" ? " (assumed)" : ""}
+          {Number.isFinite(lat)
+            ? `≈ ${fmtDistance(distanceM(lat, speed))} ${tr("parcurși la")} ${speed.toFixed(1)} m/s${a.motion.method === "assumed" ? ` (${tr("presupus")})` : ""}`
+            : tr("niciun mesaj de ieșire până la cursor")}
         </span>
         <span className="muted xs mono" data-testid="latency-stats">
           n {sm.n} · p50 {fmt.ms(sm.p50)} · p95 {fmt.ms(sm.p95)} · p99 {fmt.ms(sm.p99)} · max {fmt.ms(sm.max)}
@@ -223,6 +225,26 @@ function CompactPanels() {
   );
 }
 
+/** Data-integrity warnings (truncated file, damaged chunks) shown where the user replays, not only in the inventory. */
+function IntegrityBanner() {
+  const all = useApp((st) => st.analysis?.warnings ?? []);
+  const [hidden, setHidden] = useState(false);
+  // data loss first (skipped chunk, truncated file, reading stopped), technical notes after
+  const loss = (x: string) => (/skipped|truncated|stopped/i.test(x) ? 0 : 1);
+  const w = [...all].sort((x, y) => loss(x) - loss(y));
+  if (!w.length || hidden) return null;
+  return (
+    <div className="callout warn row small wrap" role="status" data-testid="integrity-banner" style={{ margin: "4px 12px", gap: 8 }}>
+      <strong>{tr("Înregistrare incompletă")}:</strong>
+      <span>{w[0]}</span>
+      {w.length > 1 && <span className="muted">(+{w.length - 1})</span>}
+      <span className="spacer" />
+      <button className="btn sm" onClick={() => app.set({ view: "inventory" })}>{tr("Detalii în Inventar")}</button>
+      <button className="btn sm ghost" onClick={() => setHidden(true)} aria-label={tr("Ascunde avertismentul")}>×</button>
+    </div>
+  );
+}
+
 export function ReplayView() {
   const T = useT();
   const s = useApp((st) => st);
@@ -235,6 +257,7 @@ export function ReplayView() {
       <div className="replay narrow" id="main-content">
         <div>
           <Transport />
+          <IntegrityBanner />
           <LatencyStrip />
         </div>
         <div className="replay-grid" data-tour="panels">
@@ -247,6 +270,7 @@ export function ReplayView() {
     <div className="replay" id="main-content">
       <div>
         <Transport />
+        <IntegrityBanner />
         <LatencyStrip />
         <div className="col-heads fov-legend" role="group" aria-label="Fields of view and layout">
           <div className="col-head" style={{ flexWrap: "wrap", gap: 12 }}>
@@ -258,8 +282,8 @@ export function ReplayView() {
             ))}
             {fovs.length === 0 && <span className="muted">no field of view inferred</span>}
             <span className="spacer" />
-            <select className="input" style={{ minHeight: 28 }} aria-label="Layout preset" value="" onChange={(e) => e.target.value && app.set(e.target.value === "rows" ? fovRowsPanels(a) : columnPanels(a))}>
-              <option value="">Layout preset…</option>
+            <select className="input" style={{ minHeight: 28 }} aria-label={tr("Aranjament predefinit")} value="" onChange={(e) => e.target.value && app.set(e.target.value === "rows" ? fovRowsPanels(a) : columnPanels(a))}>
+              <option value="">{tr("Aranjament predefinit…")}</option>
               <option value="rows">Inputs and outputs per FOV (rows)</option>
               <option value="cols">Inputs | outputs FOV 1 | FOV 2 (columns)</option>
             </select>
