@@ -5,8 +5,8 @@
  *   message_encoding  schema encoding      decoder
  *   cdr               ros2msg / ros2idl    @foxglove/rosmsg2-serialization
  *   cdr               omgidl               @foxglove/omgidl-serialization
- *   ros1              ros1msg              @foxglove/rosmsg-serialization
- *   protobuf          protobuf (FileDescriptorSet)  protobufjs
+ *   ros1              ros1msg              ./ros1.ts (definition walk, no code generation)
+ *   protobuf          protobuf (FileDescriptorSet)  ./protobuf.ts (schema walk, no code generation)
  *   json              jsonschema / ""      JSON.parse
  *   cbor / msgpack    "" (self-describing) cbor-x / @msgpack/msgpack
  *   flatbuffer, capnproto                  not supported → explicit "unable to decode"
@@ -19,12 +19,11 @@
 import { parse as parseRosMsg } from "@foxglove/rosmsg";
 import { parseRos2idl } from "@foxglove/ros2idl-parser";
 import { MessageReader } from "@foxglove/rosmsg2-serialization";
-import { MessageReader as Ros1Reader } from "@foxglove/rosmsg-serialization";
+import { Ros1MessageReader as Ros1Reader } from "./ros1";
 import { parseIDL } from "@foxglove/omgidl-parser";
 import { MessageReader as OmgReader } from "@foxglove/omgidl-serialization";
 import type { MessageDefinition } from "@foxglove/message-definition";
-import protobuf from "protobufjs";
-import descriptor from "protobufjs/ext/descriptor/index.js";
+import { ProtobufType } from "./protobuf";
 import { decode as cborDecode } from "cbor-x";
 import { decode as msgpackDecode } from "@msgpack/msgpack";
 import { decompress as zstdDecompress } from "fzstd";
@@ -70,12 +69,14 @@ export function parseSchemaDefinitions(schema: SchemaInfo): MessageDefinition[] 
   throw new Error(`Unsupported schema encoding for ROS definitions: "${schema.encoding}"`);
 }
 
-/** protobuf: Long → number, bytes stay Uint8Array, default values filled in. */
+/**
+ * protobuf: Long → number, bytes stay Uint8Array, default values filled in. Decoded by walking
+ * the schema (./protobuf.ts): no code generated at run time, so it runs under a CSP without
+ * 'unsafe-eval'.
+ */
 function protobufDecoder(schema: SchemaInfo): Decoder {
-  const set = (descriptor as unknown as { FileDescriptorSet: { decode: (b: Uint8Array) => unknown } }).FileDescriptorSet.decode(schema.data);
-  const root = (protobuf.Root as unknown as { fromDescriptor: (s: unknown) => protobuf.Root }).fromDescriptor(set);
-  const type = root.lookupType(schema.name);
-  return (data) => type.toObject(type.decode(data), { longs: Number, enums: Number, defaults: true, arrays: true });
+  const type = ProtobufType.fromDescriptorSet(schema.data, schema.name);
+  return (data) => type.decode(data);
 }
 
 function rawDecoder(channel: ChannelInfo, schema: SchemaInfo | undefined): Decoder {

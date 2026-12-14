@@ -35,3 +35,22 @@ test("URL parameters cannot inject script or fetch a non-https source", async ({
   expect(await page.locator("img[src='x']").count()).toBe(0);
   expect(requests.some((u) => u.includes("example.com") || u.startsWith("data:"))).toBe(false);
 });
+
+test("under the deployed Content Security Policy (no 'unsafe-eval') every encoding opens", async ({ page }) => {
+  // vite preview sends the headers of vercel.json, so this runs under the production policy
+  const res = await page.goto("/");
+  expect(res!.headers()["content-security-policy"]).toMatch(/script-src 'self'/);
+  expect(res!.headers()["content-security-policy"]).not.toMatch(/unsafe-eval/);
+  await page.evaluate(() => localStorage.setItem("lumen.prefs", JSON.stringify({ tourDone: true })));
+  for (const f of ["foxglove_protobuf.mcap", "ros1.mcap", "ros2_zstd.mcap", "foxglove_json.mcap", "misc_encodings.mcap"]) {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.goto("/");
+    await page.locator('input[type="file"]').first().setInputFiles(`fixtures/realworld/${f}`);
+    await expect(page.locator(".topbar"), f).toBeVisible({ timeout: 60_000 });
+    await page.waitForTimeout(1500);
+    expect(await page.locator("body").innerText(), f).not.toMatch(/EvalError|unsafe-eval|Content Security Policy/);
+    expect(errors, f).toEqual([]);
+    page.removeAllListeners("pageerror");
+  }
+});
