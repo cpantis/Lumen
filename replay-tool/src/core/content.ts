@@ -7,7 +7,7 @@
  * and checked against thresholds uniformly.
  */
 import { shortType } from "./decode";
-import { encodingInfo, isDepthLike, pixelValue, type RosImage } from "./image";
+import { encodingInfo, isDepthLike, pixelReader, type RosImage } from "./image";
 import { parsePointCloud, type RosPointCloud2 } from "./pointcloud";
 import { DEPTH_BIN_M } from "./infer";
 
@@ -119,15 +119,17 @@ function imageMetrics(img: RosImage, r: PlausibleRanges, depthHist?: Uint32Array
   const stepPx = Math.max(1, Math.floor(pixels / 50000)); // deterministic sub-grid for speed
   if (isDepthLike(img.encoding)) {
     const scale = img.encoding.toLowerCase() === "32fc1" ? 1 : 0.001; // 16UC1 = mm (REP-118)
+    const px = pixelReader(img);
     for (let i = 0; i < pixels; i += stepPx) {
-      const v = pixelValue(img, i % img.width, Math.floor(i / img.width));
+      const v = px(i % img.width, Math.floor(i / img.width));
       acc.push(v * scale, r.depthMin, r.depthMax);
       if (depthHist && v > 0 && Number.isFinite(v)) depthHist[Math.min(depthHist.length - 1, Math.floor((v * scale) / DEPTH_BIN_M))]++;
     }
   } else {
     // intensity statistics on channel 0; "zero" = fully black pixel, oor = saturated (255)
+    const px = pixelReader(img);
     for (let i = 0; i < pixels; i += stepPx) {
-      const v = pixelValue(img, i % img.width, Math.floor(i / img.width));
+      const v = px(i % img.width, Math.floor(i / img.width));
       acc.push(v, 0, 254, true);
     }
   }

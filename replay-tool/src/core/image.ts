@@ -80,6 +80,32 @@ export function pixelValue(img: RosImage, x: number, y: number, c = 0): number {
 }
 
 /**
+ * Fast reader for many pixels of one image: the encoding is parsed and the DataView created
+ * once (pixelValue does both per call). Same values as pixelValue, byte for byte.
+ */
+export function pixelReader(img: RosImage, c = 0): (x: number, y: number) => number {
+  const info = encodingInfo(img.encoding);
+  if (!info) return () => NaN;
+  const { bytes, channels } = info;
+  const data = img.data;
+  const len = data.byteLength;
+  const step = img.step;
+  const px = channels * bytes;
+  const co = c * bytes;
+  const le = !img.is_bigendian;
+  if (bytes === 1) return (x, y) => {
+    const off = y * step + x * px + co;
+    return off + 1 > len ? NaN : data[off];
+  };
+  const dv = new DataView(data.buffer, data.byteOffset, len);
+  if (bytes === 2) return info.signed
+    ? (x, y) => { const off = y * step + x * px + co; return off + 2 > len ? NaN : dv.getInt16(off, le); }
+    : (x, y) => { const off = y * step + x * px + co; return off + 2 > len ? NaN : dv.getUint16(off, le); };
+  if (info.float) return (x, y) => { const off = y * step + x * px + co; return off + bytes > len ? NaN : dv.getFloat32(off, le); };
+  return () => NaN;
+}
+
+/**
  * Human-readable read-out for the hover tooltip. Depth unit from the encoding (REP-118:
  * 16UC1 = mm, 32FC1 = m) unless `unit` overrides it.
  */

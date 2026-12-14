@@ -16,7 +16,9 @@
 # the recording, then copy the exported YAML back here.
 
 version: 1
-gap_factor: 2 # gap = interval > gap_factor × median period
+# Gaps in the inventory and timeline use one fixed rule: interval > 1.5 × the topic's median
+# interval on the same clock (src/core/stats.ts GAP_FACTOR). Requirement REQ-OUT-02 uses an
+# absolute limit in ms. Unknown keys, kinds or parameters make the file invalid.
 plausible_ranges:
   depthMin: 0.1 # m — closer than this is physically implausible for the cameras
   depthMax: 40 # m — beyond this, stereo/learned depth is not trustworthy outdoors
@@ -127,8 +129,8 @@ requirements:
     strict: { max_ratio: 0.2 }
 
   - id: REQ-CONT-04
-    title: Coverage (valid values) per output message is sufficient
-    title_ro: Acoperirea (valori valide) per mesaj de ieșire este suficientă
+    title: Coverage (share of valid values) per output message is at least the minimum ratio
+    title_ro: Acoperirea (ponderea valorilor valide) per mesaj de ieșire atinge cel puțin raportul minim
     kind: valid_min
     select: { role: output }
     safety: true
@@ -158,6 +160,20 @@ requirements:
     rationale: A frozen output looks valid but describes an old scene.
     derived: { max_ratio: 0.05, max_run: 3 }
     strict: { max_ratio: 0.0, max_run: 1 }
+
+  - id: REQ-CON-01
+    title: Point cloud and depth image of the same moment agree (2.3)
+    title_ro: Norul de puncte și imaginea de adâncime ale aceluiași moment sunt consistente (2.3)
+    kind: consistency_max
+    select: { role: output, type: sensor_msgs/PointCloud2 }
+    safety: true
+    verification: Automatic analysis — every cloud point projected with the calibration into the depth image of the same header.stamp; median relative depth error per pair
+    rationale: Two outputs of one FOV that disagree mean one of them places obstacles at the wrong distance.
+    # derived 3 %: ≈ 10 × the worst per-pair median measured on the synthetic recording (0.35 %);
+    # strict 2 %: ASSUMPTION — typical relative accuracy of a depth sensor at walking range, to be
+    # confirmed by the component owner. Pairs with no comparable point are excluded (content checks).
+    derived: { max_median_rel_error: 0.03, max_ratio: 0.01 }
+    strict: { max_median_rel_error: 0.02, max_ratio: 0.0 }
 
   - id: REQ-CLK-01
     title: header.stamp is monotonically increasing and not in the future

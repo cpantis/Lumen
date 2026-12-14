@@ -1,0 +1,16 @@
+# Assumptions register (STD-02): values the requirement set depends on that nobody has measured
+# or approved yet. Each one is asked to the component owner by A8 until it is answered.
+# text must not contain the value; the value is referenced from here.
+assumptions:
+  - id: ASM-01
+    text: typical depth-sensor accuracy used as the strict limit of the depth / point cloud agreement (REQ-CON-01 strict max_median_rel_error)
+    value: 0.02
+    unit: ratio
+    impact: high
+    links: [REQ-CON-01]
+  - id: ASM-02
+    text: walking speed used for the impact (distance walked) when the recording gives no motion estimate
+    value: 1.3
+    unit: m/s
+    impact: medium
+    links: []

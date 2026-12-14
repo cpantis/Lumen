@@ -38,7 +38,6 @@ export interface RequirementDef {
 
 export interface ThresholdsConfig {
   version: number;
-  gap_factor: number;
   plausible_ranges: { depthMin: number; depthMax: number; accMax: number; gyroMax: number };
   assumptions: { walking_speed_mps: number; step_length_m: number };
   requirements: RequirementDef[];
@@ -80,10 +79,94 @@ export interface RequirementResult {
   violations: Violation[];
 }
 
+/**
+ * Check-kind catalogue: every requirement kind the evaluator implements, with the
+ * parameters each kind reads. A file that names an unknown kind, or a parameter that no
+ * rule reads, is rejected: a check that silently becomes N/A, or a setting that looks
+ * effective but is ignored, would make a report claim something it did not verify.
+ */
+export interface ParamSchema {
+  type: "number" | "boolean";
+  unit: string;
+  /** upper: a measurement above fails; lower: below fails; flag: a switch */
+  bound: "upper" | "lower" | "flag";
+  /** absent = required in every profile the requirement defines */
+  default?: number | boolean;
+  min?: number;
+  max?: number;
+  description: string;
+}
+export interface KindSchema {
+  description: string;
+  /** what the check needs from the recording */
+  needs: string;
+  params: Record<string, ParamSchema>;
+}
+
+const ratio = (description: string, bound: "upper" | "lower" = "upper"): ParamSchema => ({ type: "number", unit: "ratio", bound, min: 0, max: 1, description });
+/** The check-kind catalogue: every kind the evaluator implements, with its parameter schemas. */
+export const CHECK_KIND_SCHEMAS: Record<string, KindSchema> = {
+  rate_min: { description: "Publication rate over a sliding window stays above a minimum", needs: "log times", params: { min_hz: { type: "number", unit: "Hz", bound: "lower", min: 0, description: "minimum rate in every window" }, window_s: { type: "number", unit: "s", bound: "flag", default: 1, min: 0.01, description: "window length" } } },
+  gap_max: { description: "No interval between consecutive messages exceeds a maximum", needs: "log times", params: { max_ms: { type: "number", unit: "ms", bound: "upper", min: 0, description: "longest allowed interval" } } },
+  latency: { description: "Input → output latency via exact header.stamp links", needs: "exact input → output edges", params: { p95_ms: { type: "number", unit: "ms", bound: "upper", min: 0, description: "95th percentile limit" }, max_ms: { type: "number", unit: "ms", bound: "upper", default: Infinity, min: 0, description: "single-message limit (absent = none)" } } },
+  match_min: { description: "Share of output messages traceable to an input frame", needs: "std_msgs/Header on outputs", params: { min_ratio: ratio("minimum matched share", "lower") } },
+  drop_max: { description: "Input frames with no output (skipped frames)", needs: "exact input → output edges", params: { max_ratio: ratio("maximum skipped share"), max_run: { type: "number", unit: "frames", bound: "upper", default: Infinity, min: 0, description: "longest run of consecutive skipped frames (absent = none)" } } },
+  empty_max: { description: "Messages with no payload", needs: "decoded messages", params: { max_ratio: ratio("maximum empty share") } },
+  invalid_max: { description: "Structurally invalid or undecodable messages", needs: "decoded messages", params: { max_ratio: ratio("maximum invalid share") } },
+  nan_max: { description: "NaN / Inf values per message", needs: "decoded payload values", params: { max_ratio: ratio("maximum NaN share in any message") } },
+  valid_min: { description: "Valid (finite, non-zero) values per message", needs: "decoded payload values", params: { min_ratio: ratio("minimum valid share in every message", "lower") } },
+  out_of_range_max: { description: "Values outside the plausible ranges per message", needs: "decoded payload values + plausible_ranges", params: { max_ratio: ratio("maximum out-of-range share in any message") } },
+  duplicate_max: { description: "Identical consecutive payloads (frozen output)", needs: "payload hashes", params: { max_ratio: { ...ratio("maximum duplicate share (absent = no limit on the share)"), default: 1 }, max_run: { type: "number", unit: "messages", bound: "upper", default: Infinity, min: 0, description: "longest run of identical messages (absent = none)" } } },
+  stamp_monotonic: { description: "header.stamp increases and is not ahead of the log time", needs: "std_msgs/Header", params: { allow_duplicates: { type: "boolean", unit: "", bound: "flag", default: true, description: "a repeated stamp is not a violation" } } },
+  clock_offset_max: { description: "Offset between header.stamp and log time", needs: "std_msgs/Header", params: { p95_ms: { type: "number", unit: "ms", bound: "upper", min: 0, description: "95th percentile of |log − stamp|" } } },
+  fov_sync: { description: "Outputs of one FOV published for the same moments, close together", needs: "≥ 2 outputs per FOV with headers", params: { min_complete_ratio: ratio("minimum share of moments with every output", "lower"), max_spread_ms: { type: "number", unit: "ms", bound: "upper", min: 0, description: "publication spread between outputs of one moment" } } },
+  consistency_max: { description: "Point cloud and depth image of the same stamp agree after projection", needs: "cloud + depth outputs per FOV, calibration (CameraInfo + TF or assumed)", params: { max_median_rel_error: { type: "number", unit: "ratio", bound: "upper", min: 0, description: "per-pair median relative depth error" }, max_ratio: ratio("maximum share of comparable pairs over the limit") } },
+};
+/** kind → parameter names (derived from the catalogue) */
+export const CHECK_KINDS: Record<string, readonly string[]> = Object.fromEntries(Object.entries(CHECK_KIND_SCHEMAS).map(([k, v]) => [k, Object.keys(v.params)]));
+
+const TOP_KEYS = new Set(["version", "plausible_ranges", "assumptions", "requirements"]);
+const REQ_KEYS = new Set(["id", "title", "title_ro", "kind", "select", "safety", "verification", "rationale", "derived", "strict"]);
+const SELECT_KEYS = new Set(["role", "fov", "type", "topic"]);
+
+/** Parses and validates a thresholds file; throws with every problem found. */
 export function parseThresholds(text: string): ThresholdsConfig {
   const cfg = yaml.load(text) as ThresholdsConfig;
   if (!cfg || !Array.isArray(cfg.requirements)) throw new Error("Invalid thresholds file: the `requirements` list is missing.");
-  for (const r of cfg.requirements) r.select ??= {};
+  const errors: string[] = [];
+  for (const k of Object.keys(cfg)) if (!TOP_KEYS.has(k)) errors.push(`unknown top-level key \`${k}\` (no rule reads it)`);
+  const ids = new Set<string>();
+  for (const r of cfg.requirements) {
+    const where = r?.id ? `requirement ${r.id}` : "a requirement without id";
+    if (!r || typeof r !== "object") { errors.push("a requirement entry is not an object"); continue; }
+    if (!r.id) errors.push(`${where}: missing \`id\``);
+    else if (ids.has(r.id)) errors.push(`${where}: duplicate id`);
+    else ids.add(r.id);
+    for (const k of Object.keys(r)) if (!REQ_KEYS.has(k)) errors.push(`${where}: unknown key \`${k}\``);
+    r.select ??= {};
+    for (const k of Object.keys(r.select)) if (!SELECT_KEYS.has(k)) errors.push(`${where}: unknown selector \`${k}\``);
+    const params = CHECK_KINDS[r.kind];
+    if (!params) {
+      errors.push(`${where}: unknown kind \`${r.kind}\` (known: ${Object.keys(CHECK_KINDS).join(", ")})`);
+      continue;
+    }
+    const schema = CHECK_KIND_SCHEMAS[r.kind].params;
+    for (const prof of ["derived", "strict"] as const) {
+      const given = r[prof];
+      if (given === undefined) continue;
+      for (const [k, v] of Object.entries(given)) {
+        const ps = schema[k];
+        if (!ps) {
+          errors.push(`${where}: parameter \`${prof}.${k}\` is not read by kind ${r.kind} (reads: ${params.join(", ")})`);
+          continue;
+        }
+        if (typeof v !== ps.type) errors.push(`${where}: \`${prof}.${k}\` must be a ${ps.type}${ps.unit ? ` (${ps.unit})` : ""}, got ${JSON.stringify(v)}`);
+        else if (typeof v === "number" && ((ps.min !== undefined && v < ps.min) || (ps.max !== undefined && v > ps.max))) errors.push(`${where}: \`${prof}.${k}\` = ${v} is outside [${ps.min ?? "-∞"}, ${ps.max ?? "∞"}] ${ps.unit}`);
+      }
+      for (const [k, ps] of Object.entries(schema)) if (ps.default === undefined && given[k] === undefined) errors.push(`${where}: \`${prof}.${k}\` is required by kind ${r.kind} (no default)`);
+    }
+  }
+  if (errors.length) throw new Error(`Invalid thresholds file:\n- ${errors.join("\n- ")}`);
   return cfg;
 }
 
@@ -111,6 +194,70 @@ export function selectTopics(a: Analysis, sel: Selector, roles: EffectiveRoles):
 
 const num = (v: unknown, d = 0) => (typeof v === "number" ? v : d);
 
+const IMAGE_TYPE = /(^|\/)(Image|CompressedImage)$/;
+
+/**
+ * Exact-stamp edges of the selected outputs, one per (output, source frame grid).
+ * Inputs that carry exactly the same set of stamps (e.g. an image and its CameraInfo)
+ * describe the same frames; counting each would report one skipped frame or one late
+ * output several times. The image input is kept (the data the component processes),
+ * otherwise the first by name.
+ */
+export function primaryEdges(a: Analysis, outputs: Set<string>): Analysis["edges"] {
+  const byOut = new Map<string, Analysis["edges"]>();
+  for (const e of a.edges) if (e.kind === "exact" && outputs.has(e.output)) byOut.set(e.output, [...(byOut.get(e.output) ?? []), e]);
+  const sig = new Map<string, string>();
+  const signature = (topic: string) => {
+    let v = sig.get(topic);
+    if (v === undefined) {
+      const t = a.topics.find((x) => x.topic === topic);
+      v = t ? Array.from(new Set(Array.from(t.stamp))).sort((x, y) => x - y).join(",") : topic;
+      sig.set(topic, v);
+    }
+    return v;
+  };
+  const typeOf = (topic: string) => a.topics.find((x) => x.topic === topic)?.type ?? "";
+  const out: Analysis["edges"] = [];
+  for (const edges of byOut.values()) {
+    const groups = new Map<string, Analysis["edges"]>();
+    for (const e of edges) groups.set(signature(e.input), [...(groups.get(signature(e.input)) ?? []), e]);
+    for (const g of groups.values()) out.push(g.sort((x, y) => Number(IMAGE_TYPE.test(typeOf(y.input))) - Number(IMAGE_TYPE.test(typeOf(x.input))) || x.input.localeCompare(y.input))[0]);
+  }
+  return out;
+}
+
+/** Key of the topic a per-topic verdict is about: "in → out" → out. */
+const verdictKey = (topic: string) => (topic.includes(" → ") ? topic.split(" → ").pop()! : topic);
+
+/**
+ * Enforces FAIL ⇔ violations. Violations located under a passing verdict are
+ * exceedances of a per-message bound that the verdict's statistic tolerates (e.g. a few
+ * messages above 2 × the p95 limit while the p95 passes): they are counted in the
+ * topic's note and removed from the violation list, so a consumer of the report never
+ * sees evidence of failure under a PASS. A failing verdict without any located violation
+ * gets one summary violation spanning the topic, so every FAIL has evidence.
+ */
+function enforceVerdictInvariant(a: Analysis, def: RequirementDef, perTopic: TopicVerdict[], violations: Violation[]): Violation[] {
+  const failing = new Set(perTopic.filter((t) => t.verdict === "FAIL").map((t) => verdictKey(t.topic)));
+  const kept = violations.filter((v) => failing.has(v.topic));
+  const dropped = new Map<string, number>();
+  for (const v of violations) if (!failing.has(v.topic)) dropped.set(v.topic, (dropped.get(v.topic) ?? 0) + 1);
+  for (const t of perTopic) {
+    const n = dropped.get(verdictKey(t.topic));
+    if (n && t.verdict !== "FAIL") t.note = `${t.note ? t.note + "; " : ""}${n} per-message exceedance(s) tolerated by the verdict statistic`;
+  }
+  for (const t of perTopic) {
+    if (t.verdict !== "FAIL") continue;
+    const key = verdictKey(t.topic);
+    if (kept.some((v) => v.topic === key)) continue;
+    const td = a.topics.find((x) => x.topic === key);
+    const s = td && td.count ? td.log[0] : 0;
+    const e = td && td.count ? td.log[td.count - 1] : a.durationNs;
+    kept.push({ requirement: def.id, topic: key, startNs: s, endNs: e, measured: t.measured, limit: t.limit, unit: t.unit, message: `per-topic verdict FAIL over the whole recording: ${+t.measured.toFixed(4)} ${t.unit} vs limit ${t.limit} ${t.unit}${t.note ? ` (${t.note})` : ""}` });
+  }
+  return kept;
+}
+
 /** Groups indices where `bad[i]` is true into time intervals of topic t. */
 function runs(t: TopicData, bad: (i: number) => boolean): Array<{ s: number; e: number; i0: number; i1: number }> {
   const out: Array<{ s: number; e: number; i0: number; i1: number }> = [];
@@ -124,7 +271,7 @@ function runs(t: TopicData, bad: (i: number) => boolean): Array<{ s: number; e: 
   return out;
 }
 
-function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | boolean>, roles: EffectiveRoles, gapFactor: number): Omit<RequirementResult, keyof RequirementDef | "params"> & { verdict: Verdict } {
+function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | boolean>, roles: EffectiveRoles): Omit<RequirementResult, keyof RequirementDef | "params"> & { verdict: Verdict } {
   const topics = selectTopics(a, def.select, roles);
   const perTopic: TopicVerdict[] = [];
   const violations: Violation[] = [];
@@ -150,7 +297,11 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
           if (d > win) V(t.topic, t.log[i - 1], t.log[i], NS_PER_S / d, min, "Hz", `no message for ${(d / NS_PER_MS).toFixed(0)} ms`);
         }
         if (!Number.isFinite(worst)) worst = t.rate.meanHz;
-        perTopic.push({ topic: t.topic, verdict: worst >= min ? "PASS" : "FAIL", measured: worst, limit: min, unit: "Hz", note: `mean ${t.rate.meanHz.toFixed(2)} Hz` });
+        // fewer than two messages: no interval, so the mean rate is undefined; measure the count
+        // over the recording instead (never a NaN as evidence)
+        const short = !Number.isFinite(worst);
+        if (short) worst = t.count / Math.max(a.durationNs / NS_PER_S, 1e-9);
+        perTopic.push({ topic: t.topic, verdict: worst >= min ? "PASS" : "FAIL", measured: worst, limit: min, unit: "Hz", note: short ? `${t.count} message(s) in ${(a.durationNs / NS_PER_S).toFixed(2)} s of recording` : `mean ${t.rate.meanHz.toFixed(2)} Hz` });
       }
       break;
     }
@@ -169,7 +320,7 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
       const p95 = num(p.p95_ms) * NS_PER_MS;
       const maxL = num(p.max_ms, Infinity) * NS_PER_MS;
       const names = new Set(topics.map((t) => t.topic));
-      for (const e of a.edges.filter((x) => x.kind === "exact" && names.has(x.output))) {
+      for (const e of primaryEdges(a, names)) {
         const t = a.topics.find((x) => x.topic === e.output)!;
         const s = e.latencySummary;
         const bad = (i: number) => e.latency[i] > maxL;
@@ -200,7 +351,7 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
       const maxR = num(p.max_ratio);
       const maxRun = num(p.max_run, Infinity);
       const names = new Set(topics.map((t) => t.topic));
-      for (const e of a.edges.filter((x) => x.kind === "exact" && names.has(x.output))) {
+      for (const e of primaryEdges(a, names)) {
         let longest = 0;
         for (const [s, en, len] of e.dropRuns) {
           longest = Math.max(longest, len);
@@ -250,7 +401,7 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
       break;
     }
     case "duplicate_max": {
-      const maxR = num(p.max_ratio);
+      const maxR = num(p.max_ratio, 1);
       const maxRun = num(p.max_run, Infinity);
       for (const t of topics) {
         const dup = (i: number) => i > 0 && t.content.hash[i] === t.content.hash[i - 1] && t.content.empty[i] === 0;
@@ -313,17 +464,65 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
       }
       break;
     }
+    case "consistency_max": {
+      const lim = num(p.max_median_rel_error);
+      const maxR = num(p.max_ratio);
+      const names = new Set(topics.map((t) => t.topic));
+      if (!a.consistency) {
+        perTopic.push({ topic: "(consistency)", verdict: "N/A", measured: NaN, limit: lim, unit: "relative depth error", note: "cloud ↔ depth consistency was not computed for this analysis (the CLI computes it unless --no-consistency)" });
+        break;
+      }
+      for (const f of a.consistency.filter((x) => names.has(x.cloud))) {
+        const ss = f.samples;
+        if (!ss.length) {
+          perTopic.push({ topic: f.cloud, verdict: "N/A", measured: NaN, limit: lim, unit: "relative depth error", note: `no cloud/depth pair shares a header.stamp (${f.fov})` });
+          continue;
+        }
+        // a pair with no comparable point (empty cloud, nothing projects into the image) is not
+        // evidence of disagreement: it is reported by the content checks, here only counted
+        const comparable = (k: number) => ss[k].compared > 0 && Number.isFinite(ss[k].medianRelError);
+        const bad = (k: number) => comparable(k) && ss[k].medianRelError > lim;
+        let nBad = 0;
+        let nComp = 0;
+        let worst = 0;
+        for (let k = 0; k < ss.length; k++) {
+          if (!comparable(k)) continue;
+          nComp++;
+          if (bad(k)) nBad++;
+          worst = Math.max(worst, ss[k].medianRelError);
+        }
+        if (!nComp) {
+          perTopic.push({ topic: f.cloud, verdict: "N/A", measured: NaN, limit: lim, unit: "relative depth error", note: `no pair has a cloud point that projects into the depth image (${f.fov}); check the calibration` });
+          continue;
+        }
+        const ratio = nBad / nComp;
+        if (ratio > maxR)
+          for (let k = 0; k < ss.length; k++) {
+            if (!bad(k)) continue;
+            let j = k;
+            while (j + 1 < ss.length && bad(j + 1)) j++;
+            const w = Math.max(...ss.slice(k, j + 1).map((x) => x.medianRelError));
+            V(f.cloud, ss[k].t, ss[j].t, w, lim, "relative depth error", `${j - k + 1} cloud/depth pairs disagree, worst median ${(w * 100).toFixed(1)}% (limit ${(lim * 100).toFixed(1)}%) vs ${f.depth}`);
+            k = j;
+          }
+        perTopic.push({ topic: f.cloud, verdict: ratio <= maxR ? "PASS" : "FAIL", measured: ratio, limit: maxR, unit: "ratio of pairs", note: `${nBad} of ${nComp} comparable pairs over ${(lim * 100).toFixed(1)}%, worst median ${(worst * 100).toFixed(1)}%${nComp < ss.length ? `; ${ss.length - nComp} pairs without a comparable point` : ""}; calibration: ${f.calibration.source}` });
+      }
+      break;
+    }
     default:
-      return { verdict: "N/A", summary: `Unknown requirement kind: ${def.kind}`, perTopic, violations };
+      // parseThresholds rejects unknown kinds; reaching this means a config built in code
+      throw new Error(`Unknown requirement kind \`${def.kind}\` in ${def.id} (known: ${Object.keys(CHECK_KINDS).join(", ")})`);
   }
+  const located = enforceVerdictInvariant(a, def, perTopic, violations);
+  violations.length = 0;
+  violations.push(...located);
   const evaluated = perTopic.filter((t) => t.verdict !== "N/A");
   const verdict: Verdict = evaluated.length === 0 ? "N/A" : evaluated.every((t) => t.verdict === "PASS") ? "PASS" : "FAIL";
   const failed = evaluated.filter((t) => t.verdict === "FAIL").length;
   const summary =
     verdict === "N/A"
-      ? "No topic matches the selector — the requirement cannot be verified from the recording."
+      ? perTopic.find((t) => t.note)?.note ?? "No topic matches the selector — the requirement cannot be verified from the recording."
       : `${evaluated.length - failed}/${evaluated.length} PASS, ${violations.length} violations located in time`;
-  void gapFactor;
   return { verdict, summary, perTopic, violations };
 }
 
@@ -331,7 +530,7 @@ function evalOne(a: Analysis, def: RequirementDef, p: Record<string, number | bo
 export function evaluate(a: Analysis, cfg: ThresholdsConfig, profile: ProfileName, roles: EffectiveRoles = autoRoles): RequirementResult[] {
   return cfg.requirements.map((def) => {
     const params = def[profile] ?? {};
-    const r = evalOne(a, def, params, roles, cfg.gap_factor);
+    const r = evalOne(a, def, params, roles);
     return { id: def.id, title: def.title, title_ro: def.title_ro, kind: def.kind, safety: !!def.safety, verification: def.verification, rationale: def.rationale, params, ...r };
   });
 }
@@ -350,14 +549,61 @@ export interface ReportEntry {
   t_start_rel_s?: number;
 }
 
+/** Per-topic evidence in a report; margin > 0 = inside the limit, < 0 = outside. */
+export interface ReportTopicEntry {
+  topic: string;
+  verdict: Verdict;
+  measured: number | null;
+  limit: number | null;
+  unit: string;
+  margin_abs: number | null;
+  margin_pct: number | null;
+  note?: string;
+}
+
 export interface TestReport {
+  /** "lumen.report/v1" when written by the CLI (absent in older files) */
+  schema?: string;
+  id?: string;
+  provenance?: unknown;
   tool: string;
   file: string;
   sha256: string;
   profile: ProfileName | string;
   generated_at: string;
-  results: Array<{ requirement: string; title: string; verdict: Verdict; summary: string; safety: boolean }>;
+  results: Array<{
+    requirement: string;
+    title: string;
+    verdict: Verdict;
+    summary: string;
+    safety: boolean;
+    kind?: string;
+    verification?: string;
+    params?: Record<string, number | boolean>;
+    per_topic?: ReportTopicEntry[];
+    violations?: number;
+  }>;
   failures: ReportEntry[];
+}
+
+/** Kinds whose limit is a lower bound (measured must be ≥ limit); all others are upper bounds. */
+const LOWER_BOUND_KINDS = new Set(["rate_min", "match_min", "valid_min", "fov_sync"]);
+
+const fin = (v: number, d = 6) => (Number.isFinite(v) ? +v.toFixed(d) : null);
+
+function topicEntry(kind: string, t: TopicVerdict): ReportTopicEntry {
+  const lower = LOWER_BOUND_KINDS.has(kind);
+  const m = Number.isFinite(t.measured) && Number.isFinite(t.limit) ? (lower ? t.measured - t.limit : t.limit - t.measured) : NaN;
+  return {
+    topic: t.topic,
+    verdict: t.verdict,
+    measured: fin(t.measured),
+    limit: fin(t.limit),
+    unit: t.unit,
+    margin_abs: fin(m),
+    margin_pct: Number.isFinite(m) && t.limit !== 0 ? fin((m / Math.abs(t.limit)) * 100, 2) : null,
+    note: t.note,
+  };
 }
 
 export function toReport(a: Analysis, results: RequirementResult[], profile: string, tool: string): TestReport {
@@ -369,7 +615,18 @@ export function toReport(a: Analysis, results: RequirementResult[], profile: str
     sha256: a.sha256,
     profile,
     generated_at: new Date().toISOString(),
-    results: results.map((r) => ({ requirement: r.id, title: r.title, verdict: r.verdict, summary: r.summary, safety: r.safety })),
+    results: results.map((r) => ({
+      requirement: r.id,
+      title: r.title,
+      verdict: r.verdict,
+      summary: r.summary,
+      safety: r.safety,
+      kind: r.kind,
+      verification: r.verification,
+      params: r.params,
+      per_topic: r.perTopic.map((t) => topicEntry(r.kind, t)),
+      violations: r.violations.length,
+    })),
     failures: results.flatMap((r) =>
       r.violations.map((v) => ({
         requirement: v.requirement,
@@ -468,6 +725,12 @@ export function regenerateDerived(a: Analysis, cfg: ThresholdsConfig, roles: Eff
       case "drop_max":
         if (edges.length) d.max_ratio = +Math.min(1, Math.max(...edges.map((e) => e.dropRatio)) * 1.2 + 0.01).toFixed(3);
         break;
+      case "consistency_max": {
+        // 3 × the 99th percentile of today's per-pair median error, never below 1 %
+        const meds = (a.consistency ?? []).filter((f) => names.has(f.cloud)).flatMap((f) => f.samples.filter((x) => x.compared > 0 && Number.isFinite(x.medianRelError)).map((x) => x.medianRelError)).sort((x, y) => x - y);
+        if (meds.length) d.max_median_rel_error = +Math.max(0.01, meds[Math.floor((meds.length - 1) * 0.99)] * 3).toFixed(3);
+        break;
+      }
       case "clock_offset_max": {
         const v = Math.max(...ts.filter((t) => t.clock).map((t) => t.clock!.offsetSummary.p95));
         if (Number.isFinite(v)) d.p95_ms = Math.ceil((v / NS_PER_MS) * 1.2);

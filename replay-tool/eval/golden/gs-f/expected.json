@@ -1,0 +1,20 @@
+{
+  "schema": "lumen.golden-case/v1",
+  "case": "GS-F uploaded tests with planted defects",
+  "qualification": {
+    "REQ-T-01": "qualified",
+    "REQ-T-02": "rejected",
+    "REQ-T-03": "rejected",
+    "REQ-T-04": "rejected",
+    "REQ-T-05": "rejected",
+    "REQ-T-06": "qualified",
+    "REQ-T-07": "rejected",
+    "REQ-T-08": "rejected",
+    "REQ-T-09": "rejected",
+    "REQ-T-10": "rejected"
+  },
+  "a3_must_flag": [
+    "REQ-T-07"
+  ],
+  "note": "REQ-T-05 is random: qualification rejects it unless five independent coin flips all land the same way (≈ 1/32); the eval reruns it once on a qualified verdict."
+}

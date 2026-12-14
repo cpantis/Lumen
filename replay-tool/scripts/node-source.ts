@@ -1,7 +1,19 @@
 /** Node implementation of `RecordingSource` (random access via file handles). */
 import { openSync, readSync, statSync } from "node:fs";
 import { basename } from "node:path";
+import * as zlib from "node:zlib";
 import type { RecordingSource } from "../src/core/analyze";
+import { setNativeZstd } from "../src/core/decode";
+
+type ZstdSync = (b: Uint8Array) => Buffer;
+const zstdSync = (zlib as unknown as { zstdDecompressSync?: ZstdSync }).zstdDecompressSync;
+/** true when Node's native zstd is used for chunk decompression (Node ≥ 22.15) */
+export const NATIVE_ZSTD = !!zstdSync && process.env.STAMPTRACE_PURE_JS !== "1";
+/** Switches chunk decompression between Node's native zstd and the pure-JS decoder. */
+export function useNativeZstd(on = NATIVE_ZSTD) {
+  setNativeZstd(on && zstdSync ? (b) => { const o = zstdSync(b); return new Uint8Array(o.buffer, o.byteOffset, o.byteLength); } : undefined);
+}
+useNativeZstd();
 
 export function nodeSource(path: string): RecordingSource {
   const fd = openSync(path, "r");

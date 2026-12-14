@@ -4,7 +4,7 @@
  */
 import { AlertTriangle, CheckCircle2, CircleSlash, Clock3, HelpCircle, Loader2, X, XCircle } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { tr } from "../i18n";
+import { tr, useT } from "../i18n";
 
 /** Author of StampTrace (shown on the start screen, in the help dialog and in every export). */
 export const AUTHOR = "Calin Pantis";
@@ -38,15 +38,16 @@ export type StatusKind = "ok" | "warn" | "stale" | "none" | "empty" | "invalid" 
 
 /** Status badge — colour + icon + text (never colour alone, WCAG 1.4.1). */
 export function StatusBadge({ kind, label }: { kind: StatusKind; label?: string }) {
+  const T = useT();
   const map: Record<StatusKind, { cls: string; icon: ReactNode; text: string }> = {
-    ok: { cls: "ok", icon: <CheckCircle2 aria-hidden />, text: "OK" },
+    ok: { cls: "ok", icon: <CheckCircle2 aria-hidden />, text: T.status.ok },
     pass: { cls: "ok", icon: <CheckCircle2 aria-hidden />, text: "PASS" },
-    warn: { cls: "warn", icon: <Clock3 aria-hidden />, text: "Late" },
-    stale: { cls: "error", icon: <AlertTriangle aria-hidden />, text: "Stale" },
+    warn: { cls: "warn", icon: <Clock3 aria-hidden />, text: T.status.warn },
+    stale: { cls: "error", icon: <AlertTriangle aria-hidden />, text: T.status.stale },
     fail: { cls: "error", icon: <XCircle aria-hidden />, text: "FAIL" },
-    none: { cls: "neutral", icon: <CircleSlash aria-hidden />, text: "No data" },
-    empty: { cls: "warn", icon: <CircleSlash aria-hidden />, text: "Empty" },
-    invalid: { cls: "error", icon: <XCircle aria-hidden />, text: "Invalid" },
+    none: { cls: "neutral", icon: <CircleSlash aria-hidden />, text: T.status.none },
+    empty: { cls: "warn", icon: <CircleSlash aria-hidden />, text: T.status.empty },
+    invalid: { cls: "error", icon: <XCircle aria-hidden />, text: T.status.invalid },
     na: { cls: "neutral", icon: <HelpCircle aria-hidden />, text: "N/A" },
     loading: { cls: "neutral", icon: <Loader2 aria-hidden className="spin" />, text: "Loading" },
   };

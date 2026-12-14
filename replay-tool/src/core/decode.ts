@@ -148,9 +148,24 @@ export function hasHeader(schema: SchemaInfo | undefined): boolean {
   return !!f && f.name === "header" && /Header$/.test(f.type);
 }
 
-/** Decompression handlers for MCAP chunks (pure JS → identical in browser and Node). */
+let nativeZstd: ((buf: Uint8Array, size: number) => Uint8Array) | undefined;
+/**
+ * Registers a native zstd decoder (Node ≥ 22: zlib.zstdDecompressSync). zstd decompression is
+ * lossless, so the bytes — and every metric — are identical to the pure-JS path; only faster.
+ * The browser keeps fzstd. Pass undefined to go back to pure JS (tests compare both).
+ */
+export function setNativeZstd(fn: ((buf: Uint8Array, size: number) => Uint8Array) | undefined) {
+  nativeZstd = fn;
+}
+
+/** Decompression handlers for MCAP chunks (pure JS by default → identical in browser and Node). */
 export const decompressHandlers = {
   zstd: (buf: Uint8Array, size: bigint) => {
+    if (nativeZstd) {
+      const out = nativeZstd(buf, Number(size));
+      if (out.length !== Number(size)) throw new Error(`zstd: ${out.length} bytes decompressed, chunk declares ${size}`);
+      return out;
+    }
     const out = new Uint8Array(Number(size));
     zstdDecompress(buf, out);
     return out;

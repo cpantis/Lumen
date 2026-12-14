@@ -3,6 +3,7 @@ import { Fragment, lazy, Suspense, useEffect } from "react";
 import { useLang } from "./i18n";
 import { viewEnabled } from "./state/features";
 import { app, useApp } from "./state/store";
+import { openUrl, readUrl } from "./state/actions";
 import { BugEditor } from "./views/bugs";
 import { ErrorScreen, LoadingScreen, StartScreen } from "./views/StartScreen";
 import { CommandPalette, HelpModal, Inspector, LiveRegion, Nav, SettingsModal, Toast, TopBar, Tour, useShortcuts } from "./ui/Shell";
@@ -71,6 +72,8 @@ export function App() {
   useShortcuts();
   useEffect(() => {
     if (location.hash.startsWith("#/styleguide")) app.set({ view: "styleguide" });
+    const u = readUrl();
+    if (u.src) void openUrl(u.src, u.sha256);
   }, []);
 
   // the styleguide is reachable without a file (design review)

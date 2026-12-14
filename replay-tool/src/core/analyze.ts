@@ -660,6 +660,11 @@ async function analyzeOpened(
     }
   }
   if (unknownChannel) rec.warnings.push(`${unknownChannel} messages reference a channel without a Channel record and were ignored.`);
+  // A declared channel without a single message is not "nothing to check": the publisher may be
+  // dead. Its requirements cannot select it (no data, no role), so say it explicitly.
+  const withData = new Set([...accs.values()].filter((x) => x.log.length).map((x) => x.ch.topic));
+  const silent = [...new Set([...rec.channels.values()].map((c) => c.topic))].filter((t) => !withData.has(t)).sort();
+  if (silent.length) rec.warnings.push(`${silent.length} channel(s) declared without any message in the recording: ${silent.join(", ")}; requirements on them cannot be verified.`);
   progress("analysing messages", 1);
 
   const topics: TopicData[] = [];

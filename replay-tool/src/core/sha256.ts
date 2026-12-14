@@ -126,3 +126,8 @@ export async function sha256OfParts(
   }
   return { parts: out, combined: all.digestHex() };
 }
+
+/** SHA-256 of a byte array, hex. */
+export function sha256Hex(data: Uint8Array): string {
+  return new Sha256().update(data).digestHex();
+}
