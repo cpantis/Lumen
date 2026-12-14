@@ -7,7 +7,7 @@
 | 1 – Inventory from the code | done |
 | 2 – Users and proposed place | done; decisions taken by the agent (the user asked to run all stages without stopping), marked **[agent decision]** |
 | 3 – Browser verification | done (2026-12-14) |
-| 4 – Fixes | pending |
+| 4 – Fixes | done (2026-12-14) |
 
 Independence: the code and this verification were produced by the same agent session.
 
@@ -185,7 +185,7 @@ Users (from `docs/platform/02_workflow.md`): **TE** test engineer analysing a re
 | F-30…F-34 | Requirements, thresholds, reports, A/B, shading | UI-HIDDEN | default nav has 5 tabs |
 | F-35 | Safety | UI-HIDDEN | same |
 | F-36 | Bugs & notes | UI-HIDDEN | same |
-| F-37 | Issue markers | UI-UNDISCOVERABLE | palette only |
+| F-37 | Issue markers | UI | "Issues…" import button on the timeline; the palette only adds a shortcut to the bundled challenge file (corrected, see UI-05) |
 | F-40, F-41 | PNG, video on phone | UI-UNDISCOVERABLE (phone) | hidden in the top bar, present in the palette |
 | F-42 | Snapshots at chosen times | UI | tab of the video dialog |
 | F-32, F-50 | Report and metrics export from the UI | UI-PARTIAL | same numbers as CLI, no sealed provenance |
@@ -205,10 +205,28 @@ Users (from `docs/platform/02_workflow.md`): **TE** test engineer analysing a re
 | UI-02 | Major | A safety requirement that nothing in the recording verifies shows only as N/A; the CLI warns, the UI does not | add the same warning in the Requirements view |
 | UI-03 | Major | Exports from the UI carry no sealed provenance (`schema`, `provenance`, `id`), so a report from the UI cannot be traced as one from the CLI | seal the UI exports with the same function |
 | UI-04 | Major | Violations grouped by cause and issue drafts exist only in the CLI; in the UI a tester sees 40+ violations for 9 faults | add a "Candidate problems" list (clusters + draft text) |
-| UI-05 | Minor | Issue markers can be loaded only from the palette | add a visible button |
+| UI-05 | — | **Withdrawn.** The stage-3 script searched for buttons named "issue markers"; the timeline has an "Issues…" import button, visible in the replay view (checked in the browser while fixing) | none |
 | UI-06 | Minor | On a phone, PNG and video export are reachable only from the palette | accepted: the palette has them; documented |
 | UI-07 | Minor | The thresholds editor shows no requirement lint | show `lintThresholds` findings under the editor |
 | UI-08 | Minor | View tabs do not follow the ARIA tabs keyboard pattern (arrows) | accepted for now: the arrows are the replay shortcuts and Tab reaches every tab; recorded |
 | UI-09 | Minor | ~3 % English left in the Romanian requirements view | covered by the open translation item in REVIEW.md |
 
 UI-06, UI-08 and UI-09 are recorded, not fixed in stage 4 [agent decision].
+
+## Stage 4 – Fixes
+
+Decisions taken by the agent (the user asked to run all stages without stopping): UI-01, UI-02, UI-03, UI-04 and UI-07 fixed; UI-06, UI-08, UI-09 recorded; UI-05 withdrawn.
+
+| Issue | Fix | Test (`tests/e2e/…`) | Fails on the old code |
+|---|---|---|---|
+| UI-01 | every view shown by default; `?features=basic` keeps the reduced delivery (`src/state/features.ts`, README) | `exports.spec.ts` "by default every view…", "reduced delivery…" | yes (5 tabs) |
+| UI-02 | red alert in the Requirements view naming the safety requirements that no topic matched (same rule as `metrics-cli.ts` and the orchestrator) | `ui-coverage.spec.ts` UI-02 (+ a control: no alert on the demo) | yes; the control passes on both, as intended |
+| UI-03 | `report-*.json`, `metrics.json (app)`, `issue-drafts-*.json` and the Python comparison are sealed like the CLI: `schema`, `provenance` (tool, version, commit, thresholds SHA-256, runtime, core libraries), content `id`; timestamp in `generated_at`, outside the id. `LIBRARY` moved to `src/core/library.ts` so the app and the CLI name the same libraries | UI-03: envelope present, same id on two exports | yes |
+| UI-04 | "Candidate problems" section: `clusterViolations` with the CLI's rule, one row per cluster (window, requirements, topics, count, origin hint, safety), click to jump, expandable issue draft (origin, repro steps, deep link, open questions), sealed `issue-drafts-<profile>.json` | UI-04 | yes |
+| UI-07 | `lintThresholds` findings listed under the thresholds section while editing | UI-07: a vague word in REQ-IN-01 is reported | yes |
+
+The old-code run used the same tests with `?features=all`, so each one failed for its own missing feature and not only because the view was hidden.
+
+**Verification after stage 4.** typecheck 0 · unit 259 passed, 9 skipped · e2e 50 / 50 (under the production CSP) · conformance 416 / 416 · check:english 0 · build OK · agent eval 27 PASS · `npm audit --omit=dev` 0.
+
+**Still not in the UI, by decision:** the agent gates, registry, ingestion, retention and audit (F-70…F-78) need a server; they stay in the CLI until ANALYSIS Q2–Q4 are answered. Figures per cluster (F-53) and impact per cluster (F-54) are in the CLI only; the Safety view covers impact per violation.

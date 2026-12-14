@@ -11,7 +11,10 @@ import { buildMetrics, crossCheck, type CrossCheckRow, type MetricsFile } from "
 import { compareReports, dumpThresholds, parseReport, regenerateDerived, toReport, type TestReport } from "../core/requirements";
 import { DEFAULT_THRESHOLDS_TEXT, jumpTo, results, roles, setThresholdsText } from "../state/actions";
 import { app, toast, useApp } from "../state/store";
-import { TOOL_ID, traceLine } from "../state/trace";
+import { sealExport, TOOL_ID, traceLine } from "../state/trace";
+import { clusterViolations, type ViolationCluster } from "../core/cluster";
+import { issueDraft } from "../core/evidence";
+import { lintThresholds } from "../core/reqlint";
 import { FileButton, fmt, Section, StatusBadge, verdictKind } from "../ui/primitives";
 import { tr, trCore, trField } from "../i18n";
 
@@ -140,7 +143,7 @@ function CrossCheck() {
         <FileButton accept=".json" onText={(text, n) => { setRows(crossCheck(mine, JSON.parse(text) as MetricsFile, tol / 100)); setName(n); }} tip="Import the metrics.json of the test scripts">
           <Upload size={14} /> {tr("Importă metrics.json")}
         </FileButton>
-        <button className="btn sm" onClick={() => download("metrics.json", JSON.stringify(mine, null, 2), "application/json")}><Download size={14} /> {tr("metrics.json (aplicație)")}</button>
+        <button className="btn sm" onClick={() => download("metrics.json", JSON.stringify(sealExport("lumen.metrics/v1", mine as unknown as Record<string, unknown>), null, 2), "application/json")}><Download size={14} /> {tr("metrics.json (aplicație)")}</button>
         <label className="row small">{tr("toleranță relativă")} <input className="input mono" type="number" min={0} step={0.1} value={tol} onChange={(e) => setTol(+e.target.value)} style={{ width: 70 }} /> %</label>
         {rows && <span className={`badge ${rows.every((r) => r.ok) ? "ok" : "error"}`}>{rows.filter((r) => r.ok).length}/{rows.length} metrics agree</span>}
       </div>
@@ -160,6 +163,79 @@ function CrossCheck() {
   );
 }
 
+/**
+ * Candidate problems (UI-04): the violations of the active profile grouped by cause with
+ * the same rule as the CLI (`clusters-<profile>.json`), each with its window, topics,
+ * requirements, origin hint and the issue draft (evidence, repro steps, deep link).
+ */
+function CandidateProblems({ profile }: { profile: "derived" | "strict" }) {
+  const s = useApp((st) => st);
+  const a = s.analysis!;
+  const res = results(profile, s);
+  const clusters = useMemo(() => clusterViolations(a, res, roles(s)), [a, res, s]);
+  const [open, setOpen] = useState<string | null>(null);
+  const appUrl = typeof location !== "undefined" ? `${location.origin}${location.pathname}` : undefined;
+  const draft = (c: ViolationCluster) => issueDraft(a, c, res, profile, { appUrl, speedOverride: s.speedOverride });
+  const total = res.reduce((n, r) => n + r.violations.length, 0);
+  const exportDrafts = () =>
+    download(`issue-drafts-${profile}.json`, JSON.stringify(sealExport("lumen.issue-drafts/v1", { file: a.fileName, sha256: a.sha256, profile, drafts: clusters.map(draft) }), null, 2), "application/json");
+  if (!clusters.length) return <p className="muted small">{tr("Nicio încălcare în acest profil.")}</p>;
+  return (
+    <>
+      <div className="row wrap" style={{ marginBottom: 8 }}>
+        <span className="small" data-testid="cluster-summary">{total} {tr("încălcări")} → {clusters.length} {tr("probleme candidate")}</span>
+        <span className="spacer" />
+        <button className="btn sm" onClick={exportDrafts}><Download size={14} /> issue-drafts-{profile}.json</button>
+      </div>
+      <div className="table-wrap" tabIndex={0}>
+        <table className="t" data-testid="candidate-problems">
+          <thead><tr><th /><th>{tr("ID")}</th><th className="num">{tr("Început")}</th><th className="num">{tr("Sfârșit")}</th><th>{tr("Cerințe")}</th><th>{tr("Topicuri")}</th><th className="num">{tr("Încălcări")}</th><th>{tr("Origine probabilă")}</th><th>{tr("Siguranță")}</th></tr></thead>
+          <tbody>
+            {clusters.map((c) => (
+              <Fragment key={c.id}>
+                <tr className="clickable" onClick={() => jumpTo(Math.round(c.start_s * 1e9), c.topics)}>
+                  <td>
+                    <button className="btn icon sm ghost" aria-expanded={open === c.id} aria-label={`${tr("Detalii")} ${c.id}`} onClick={(e) => (e.stopPropagation(), setOpen(open === c.id ? null : c.id))}>
+                      {open === c.id ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    </button>
+                  </td>
+                  <td className="mono">{c.id}</td>
+                  <td className="num">{c.start_s.toFixed(3)} s</td>
+                  <td className="num">{c.end_s.toFixed(3)} s</td>
+                  <td className="mono small">{c.requirements.join(", ")}</td>
+                  <td className="mono small">{c.topics.join(", ")}</td>
+                  <td className="num">{c.violations}</td>
+                  <td className="small" title={c.origin_reason}>{c.origin_hint}{c.persistent ? ` · ${tr("persistent")}` : ""}</td>
+                  <td>{c.safety ? <span className="badge warn">{tr("siguranță")}</span> : <span className="muted small">{tr("util")}</span>}</td>
+                </tr>
+                {open === c.id && (
+                  <tr>
+                    <td colSpan={9}>
+                      <DraftDetails d={draft(c)} />
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+function DraftDetails({ d }: { d: ReturnType<typeof issueDraft> }) {
+  return (
+    <div className="small" data-testid="issue-draft">
+      <p><b>{tr("Origine")}:</b> {d.origin_reason}</p>
+      <p><b>{tr("Pași de reproducere")}:</b></p>
+      <ol>{d.repro.map((r, i) => <li key={i}>{r}</li>)}</ol>
+      <p><b>{tr("Link")}:</b> <a href={d.deep_link}>{d.deep_link}</a></p>
+      {d.open.length > 0 && (<><p><b>{tr("De decis de un om")}:</b></p><ul>{d.open.map((o, i) => <li key={i}>{o}</li>)}</ul></>)}
+    </div>
+  );
+}
+
 export function RequirementsView() {
   const s = useApp((st) => st);
   const a = s.analysis!;
@@ -169,7 +245,10 @@ export function RequirementsView() {
     return { pass: r.filter((x) => x.verdict === "PASS").length, fail: r.filter((x) => x.verdict === "FAIL").length, na: r.filter((x) => x.verdict === "N/A").length };
   };
   const cd = counts("derived"), cs = counts("strict");
-  const exportReport = (p: "derived" | "strict") => download(`report-${p}.json`, JSON.stringify({ ...toReport(a, results(p, s), p, TOOL_ID), trace: traceLine() }, null, 2), "application/json");
+  // a safety requirement whose selector matched no topic was verified by nothing (same rule as the CLI)
+  const unverified = results(s.profile, s).filter((r) => r.safety && r.verdict === "N/A" && r.perTopic.length === 0);
+  const lint = useMemo(() => (s.thresholds ? lintThresholds(s.thresholds) : []), [s.thresholds]);
+  const exportReport = (p: "derived" | "strict") => download(`report-${p}.json`, JSON.stringify(sealExport("lumen.report/v1", toReport(a, results(p, s), p, TOOL_ID) as unknown as Record<string, unknown>), null, 2), "application/json");
   const exportMd = () => {
     const lines = (["derived", "strict"] as const).flatMap((p) => [
       `### Profile ${p === "derived" ? "Derived" : "Strict"}`,
@@ -189,6 +268,11 @@ export function RequirementsView() {
       <div className="callout warn" role="note" data-testid="exploratory-note">
         The thresholds on this page are <b>exploratory proposals</b> (derived from this recording or from config/thresholds.yaml), not the project's requirements. To compare with the requirements of the Python test suite, import its YAML in Causality &amp; latency → Python test-suite metrics; StampTrace issues no PASS/FAIL of record.
       </div>
+      {unverified.length > 0 && (
+        <div className="callout error" role="alert" data-testid="unverified-safety">
+          {tr("Cerințe de siguranță neverificate")} ({s.profile}): <b className="mono">{unverified.map((r) => r.id).join(", ")}</b>. {tr("Niciun topic din înregistrare nu corespunde selectorului lor, deci nimic nu le-a verificat. N/A nu înseamnă PASS.")}
+        </div>
+      )}
       <div className="grid-2" style={{ marginBottom: 16 }}>
         {(["derived", "strict"] as const).map((p) => {
           const c = p === "derived" ? cd : cs;
@@ -217,6 +301,13 @@ export function RequirementsView() {
       </Section>
 
       <Section
+        title={`${tr("Probleme candidate")} — ${s.profile === "derived" ? tr("Derivat") : tr("Strict")}`}
+        sub={tr("Încălcările grupate după cauză (aceeași regulă ca npm run metrics): un rând pentru fiecare problemă probabilă, cu ciorna de issue.")}
+      >
+        <CandidateProblems profile={s.profile} />
+      </Section>
+
+      <Section
         title={tr("Praguri (YAML)")}
         sub={tr("Editează direct; rezultatele se recalculează instantaneu. Exportă YAML-ul și pune-l înapoi în config/thresholds.yaml ca testele să folosească aceleași valori.")}
         actions={
@@ -231,6 +322,13 @@ export function RequirementsView() {
           </div>
         }
       >
+        {lint.length > 0 && (
+          <ul className="small" data-testid="thresholds-lint" style={{ marginTop: 0 }}>
+            {lint.map((f, i) => (
+              <li key={i}><StatusBadge kind={f.severity === "error" ? "fail" : "na"} label={f.severity} /> <span className="mono">{f.id}</span> · {f.message}</li>
+            ))}
+          </ul>
+        )}
         {editing && <textarea className="input mono" style={{ minHeight: 360, fontSize: 12 }} value={s.thresholdsText} onChange={(e) => setThresholdsText(e.target.value)} aria-label={tr("Praguri YAML")} spellCheck={false} />}
       </Section>
 
