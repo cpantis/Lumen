@@ -174,6 +174,24 @@ The eval harness run calls A2, A3 and A9 once per golden case; its call budget w
 
 **Verification after track E.** typecheck 0 errors · unit 251 passed, 9 skipped (+3) · e2e 43 / 43 · conformance 416 / 416 · check:english 0 · build OK · eval 27 / 27.
 
+## After the review: RV-D-06, a regression found in the deployed app
+
+Reported by the user from the deployed site: every recording, the demo included, failed with *"Uncaught EvalError: Evaluating a string as JavaScript violates the following Content Security Policy directive … script-src 'self' 'unsafe-inline'"*.
+
+| Id | Sev. | Status | Finding | Evidence |
+|---|---|---|---|---|
+| RV-D-06 | **Critical** | CONFIRMED → fixed | The app's CSP (vercel.json) forbids `unsafe-eval`. **protobufjs 7.6.6**, installed by the RV-D-05 fix, generates code when the analysis worker loads, so **no recording opened**. It was partly older: protobufjs 7.4.0 generated code when a Protobuf file was opened, and the ROS 1 reader (`@foxglove/rosmsg-serialization`) always does, so **Protobuf and ROS 1 recordings never opened on the deployed site**. No test saw it: `vite preview` did not send the deployed headers | Built app served with the vercel.json headers, Playwright: demo + 10 fixtures all failed after RV-D-05; before it, `foxglove_protobuf.mcap` and `ros1.mcap` failed |
+
+**Fix.**
+- `src/core/protobuf.ts`: Protobuf decoding by walking the FileDescriptorSet, no generated code. Output identical to the previous protobufjs call, compared on every message of the fixture and on 300 random messages of a schema with every field type, maps, oneof, proto3 `optional`, proto2 defaults and packed / unpacked fields (`tests/unit/protobuf.test.ts`). One deliberate difference: proto2 `[default = 2.5]` and `[default = -7]` give 2.5 and -7 (protobufjs gives 2 and the string "-7").
+- `src/core/ros1.ts`: ROS 1 decoding by walking the definitions, compared with the library reader on every message of the fixture and on 200 random messages of every type at aligned and unaligned offsets (`tests/unit/ros1.test.ts`). Truncated data is now an error, not a read past the end.
+- protobufjs is now a test-only dependency (the oracle of those tests). The other libraries that can generate code (cbor-x, msgpackr) check first and do without it under a CSP; ROS 2, OMG IDL and MCAP generate none.
+- `vite preview` now sends the headers of vercel.json, so **all e2e tests run under the production CSP**; a new e2e test opens Protobuf, ROS 1, ROS 2, JSON and mixed recordings under it and fails on the old code with the reported error.
+
+**Lesson for the method.** A dependency upgrade was verified with unit tests, conformance and e2e, but not under the deployment's headers. The e2e server now reproduces them.
+
+**Verification after RV-D-06.** typecheck 0 · unit 259 passed, 9 skipped · e2e 44 / 44 (under the production CSP) · conformance 416 / 416 · check:english 0 · build OK · eval 27 / 27 · `npm audit --omit=dev` 0.
+
 ## Summary
 
 | Track | Findings | Major | Minor | Fixed | Documented, not changed in code |
@@ -181,11 +199,11 @@ The eval harness run calls A2, A3 and A9 once per golden case; its call budget w
 | A – UI | 4 | 1 | 3 | 4 | 0 |
 | B – Core | 3 | 1 | 2 | 3 | 0 |
 | C – Platform and agents | 5 | 2 | 3 | 5 | 0 |
-| D – Security and data protection | 5 | 3 | 2 | 5 | 0 |
+| D – Security and data protection (+ RV-D-06, Critical, after the review) | 6 | 3 + 1 Critical | 2 | 6 | 0 |
 | E – Documentation | 5 | 0 | 5 | 3 | 2 |
-| **Total** | **22** | **7** | **15** | **20** | **2** |
+| **Total** | **23** | **7 + 1 Critical** | **15** | **21** | **2** |
 
-No finding is open. Every code fix has a regression test that fails without it (A 3/3, B, C 9/11, D 7/8 + 1 e2e, E 3/3; the tests that pass without the fix pin behaviour that was already right). Final verification: typecheck 0 · unit **251** passed, 9 skipped · e2e **43 / 43** · conformance **416 / 416** · English check 0 · build OK · eval **27 / 27** · `npm audit --omit=dev` 0.
+No finding is open. Every code fix has a regression test that fails without it (A 3/3, B, C 9/11, D 7/8 + 1 e2e, E 3/3; the tests that pass without the fix pin behaviour that was already right). Final verification (after RV-D-06): typecheck 0 · unit **259** passed, 9 skipped · e2e **44 / 44**, under the production CSP · conformance **416 / 416** · English check 0 · build OK · eval **27 / 27** · `npm audit --omit=dev` 0.
 
 ## Not reviewed, and why
 
