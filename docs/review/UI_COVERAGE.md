@@ -6,7 +6,7 @@
 |---|---|
 | 1 – Inventory from the code | done |
 | 2 – Users and proposed place | done; decisions taken by the agent (the user asked to run all stages without stopping), marked **[agent decision]** |
-| 3 – Browser verification | in progress |
+| 3 – Browser verification | done (2026-12-14) |
 | 4 – Fixes | pending |
 
 Independence: the code and this verification were produced by the same agent session.
@@ -153,3 +153,62 @@ Users (from `docs/platform/02_workflow.md`): **TE** test engineer analysing a re
 | T6 Compare two reports (before / after a fix) | TE, DEV | **no** (hidden) |
 | T7 Export evidence (PNG, video, inventory, diagram) | TE | yes – to verify, incl. phone |
 | T8 Approve a gate, answer a question | GATE | no (CLI by decision, see above) |
+
+## Stage 3 – Browser verification
+
+**Setup.** Built app (`npm run build`) served by `vite preview`, which sends the `vercel.json` headers, so every check ran under the production CSP. Chromium through Playwright, desktop 1440×900 and iPhone 13 profile. Recordings: `gen-synthetic.ts` (20 s, all faults) and `gen-estimator.ts` (10 s, faults E1–E6). The CLI reference outputs come from `metrics-cli.ts` on the same file. Scripts and raw outputs stayed in the session scratchpad; the screenshots are in `docs/review/ui-coverage/`.
+
+**What was measured**
+
+| Check | Result |
+|---|---|
+| Page errors while opening, switching every view, both feature modes | 0 |
+| Default navigation | 5 tabs (Replay, Inventory, Causality & latency, Content quality, FOV consistency). Requirements, Safety and Bugs only with `?features=all` |
+| Verdicts UI vs CLI (`report-derived.json`, `report-strict.json`) | 16 requirements per profile, 0 differences in verdict or violation count |
+| Metrics UI vs CLI (`metrics.json (app)` vs `metrics-cli`) | 107 numeric fields, 0 differences |
+| Envelope of UI exports | UI `metrics.json` lacks `schema`, `provenance`, `id`; UI reports have a `trace` line instead of the sealed provenance |
+| Estimator recording, requirements view | badge "3 N/A"; no text says that a safety requirement is verified by nothing (`est-requirements.png`). The CLI prints this warning |
+| Violations grouped by cause, issue drafts | no grouping and no draft text in any view |
+| Issue markers (`lumen-issues.json`) | no button in Replay, Inventory, Requirements or Bugs; found only by typing in the command palette |
+| PNG snapshots at chosen times | visible as a tab of the Export video dialog ("PNG snapshots") |
+| Phone (iPhone 13) | 8/8 tabs reachable; top bar shows home, palette, theme, help, settings, close. PNG snapshot, Export video and Inspector are hidden; PNG and video only through the palette (`phone.png`) |
+| Romanian + light theme | navigation and labels translated; requirements view still has ~25 English words of ~800 (requirement texts and some labels, `ro-light-requirements.png`) |
+| Keyboard | every control reachable with Tab; the view tabs have `role="tab"` but ArrowLeft/Right step the replay instead of moving between tabs |
+| Deep link `#?src=./demo.mcap&t=5&view=causality` | opens the demo, selects Causality & latency, keeps t=5.000 |
+| Thresholds editor | a duplicate id is reported while typing; requirement text lint (vague words, units, conflicts) is not shown |
+| Python-suite parity (F-29b) | "Import requirement YAML" present in the Causality view |
+
+**Matrix (states measured; only rows whose state changed from stage 1 or needed a browser to decide)**
+
+| ID | Capability | State measured | Evidence |
+|---|---|---|---|
+| F-30…F-34 | Requirements, thresholds, reports, A/B, shading | UI-HIDDEN | default nav has 5 tabs |
+| F-35 | Safety | UI-HIDDEN | same |
+| F-36 | Bugs & notes | UI-HIDDEN | same |
+| F-37 | Issue markers | UI-UNDISCOVERABLE | palette only |
+| F-40, F-41 | PNG, video on phone | UI-UNDISCOVERABLE (phone) | hidden in the top bar, present in the palette |
+| F-42 | Snapshots at chosen times | UI | tab of the video dialog |
+| F-32, F-50 | Report and metrics export from the UI | UI-PARTIAL | same numbers as CLI, no sealed provenance |
+| F-51, F-52 | Clusters, drafts | CLI-ONLY | not in any view |
+| F-56 | Unverified safety requirements | UI-PARTIAL | only "N/A", no warning |
+| F-57 | Lint | UI-PARTIAL | duplicate ids only |
+| F-18 | Romanian | UI-PARTIAL | ~3 % English left in the requirements view |
+| F-05 | Platform link | UI-UNDISCOVERABLE (by design: links come from the platform) | works |
+| F-06 | Deep link | UI | works |
+| F-29b | Python parity | UI | present |
+
+**Issues**
+
+| ID | Severity | Finding | Recommendation |
+|---|---|---|---|
+| UI-01 | Major | The PASS/FAIL per requirement, safety impact and bug editor are hidden by default; tasks T1, T2, T4, T5, T6 cannot be done without knowing `?features=all` | show the three views by default |
+| UI-02 | Major | A safety requirement that nothing in the recording verifies shows only as N/A; the CLI warns, the UI does not | add the same warning in the Requirements view |
+| UI-03 | Major | Exports from the UI carry no sealed provenance (`schema`, `provenance`, `id`), so a report from the UI cannot be traced as one from the CLI | seal the UI exports with the same function |
+| UI-04 | Major | Violations grouped by cause and issue drafts exist only in the CLI; in the UI a tester sees 40+ violations for 9 faults | add a "Candidate problems" list (clusters + draft text) |
+| UI-05 | Minor | Issue markers can be loaded only from the palette | add a visible button |
+| UI-06 | Minor | On a phone, PNG and video export are reachable only from the palette | accepted: the palette has them; documented |
+| UI-07 | Minor | The thresholds editor shows no requirement lint | show `lintThresholds` findings under the editor |
+| UI-08 | Minor | View tabs do not follow the ARIA tabs keyboard pattern (arrows) | accepted for now: the arrows are the replay shortcuts and Tab reaches every tab; recorded |
+| UI-09 | Minor | ~3 % English left in the Romanian requirements view | covered by the open translation item in REVIEW.md |
+
+UI-06, UI-08 and UI-09 are recorded, not fixed in stage 4 [agent decision].
