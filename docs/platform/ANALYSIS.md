@@ -298,7 +298,7 @@ Effort is **ESTIMATED** bottom-up per work item, in person-days (pd) for one eng
 |---|---|---|---|
 | ASM-01 | The synthetic recording represents the challenge recording's structure, not its byte rate or image size | generator header (`gen-synthetic.ts`) | throughput and capacity figures change (RK3) |
 | ASM-02 | Effort estimates assume one engineer who knows the codebase | bottom-up per work item | other staffing: add onboarding time |
-| ASM-03 | .lumen accepts an LLM provider with zero-retention terms, or self-hosted models | none yet (Q1) | Phase 1 blocked or limited to self-hosted models |
+| ASM-03 | .lumen accepts an LLM provider with zero-retention terms, or self-hosted models | partly answered 2026-12-17: Anthropic is allowed (data terms still to be confirmed) | Phase 1 blocked or limited to self-hosted models |
 | ASM-04 | Agents need metrics and figures, not camera frames | Stage 2: all judgment steps work on D artefacts | if frames are needed, privacy policy and anonymisation come earlier |
 | ASM-05 | Other .lumen components copy input `header.stamp` like the challenge component | challenge recording; README | declared contracts become mandatory (RK10) |
 | ASM-06 | The 4-vCPU container is representative of a worker | this environment | capacity scales with the real worker size |
@@ -311,7 +311,7 @@ Effort is **ESTIMATED** bottom-up per work item, in person-days (pd) for one eng
 
 | # | Question | Why it matters | If A → … / if B → … |
 |---|---|---|---|
-| Q1 | Which LLM providers and models may be used, and under which data terms? | Phase 1 cannot start without it; model tiers (K7) | external API with zero retention → hybrid deployment (S4); none → self-hosted models, capability checked on the golden set first |
+| Q1 | Which LLM providers and models may be used, and under which data terms? **Answered 2026-12-17: Anthropic is allowed** (`STAMPTRACE_LLM=anthropic`); the data-retention terms are still open. | Phase 1 cannot start without it; model tiers (K7) | external API with zero retention → hybrid deployment (S4); none → self-hosted models, capability checked on the golden set first |
 | Q2 | What is the legal basis, consent model and retention for wearer and street recordings? | whether raw logs may be stored centrally at all | allowed → full platform; not allowed → analysis next to the recording, only metrics centralised; StampTrace local mode for viewing |
 | Q3 | Which bug tracker is used? | adapter and field mapping | Jira → custom fields for signature and severity; GitHub / Linear → labels and hidden metadata |
 | Q4 | How many recordings per week, of what size and duration? | sizing, and whether Phase 3 is needed | ≤ about 1 TB/week → one worker with headroom; more, or minutes-level CI → optimisation and parallelism first |
