@@ -1,13 +1,13 @@
 /**
  * Feature flags for staged delivery.
  *
- * First delivery: replay + analysis views (Inventory, Causality & latency, Content
- * quality, FOV consistency). The Requirements & tests, Safety and Bugs & notes views
- * are fully implemented and tested, but hidden until a later delivery.
+ * Every view is shown by default (UI coverage UI-01: the PASS/FAIL per requirement, the
+ * safety impact and the bug editor are the core of the test engineer's work, so hiding
+ * them made tasks T1, T2, T4–T6 impossible without knowing a URL switch).
  *
- * To ship them: set them to `true` in DEFAULT_FEATURES.
- * To preview them internally without a release: open the app with `?features=all`
- * (remembered in this browser), or `?features=default` to go back.
+ * `?features=basic` keeps only the replay and analysis views (Inventory, Causality &
+ * latency, Content quality, FOV consistency), remembered in this browser, for a
+ * reduced delivery; `?features=default` (or `?features=all`) goes back to every view.
  */
 export interface Features {
   /** "Requirements & tests" view, requirement-violation shading on the timeline, FAIL badge */
@@ -18,16 +18,17 @@ export interface Features {
   issues: boolean;
 }
 
-const DEFAULT_FEATURES: Features = { requirements: false, safety: false, issues: false };
 const ALL: Features = { requirements: true, safety: true, issues: true };
+const BASIC: Features = { requirements: false, safety: false, issues: false };
+const DEFAULT_FEATURES: Features = ALL;
 const KEY = "stamptrace.features";
 
 function resolve(): Features {
   try {
     const q = new URLSearchParams(location.search).get("features");
-    if (q === "all") localStorage.setItem(KEY, "all");
-    if (q === "default") localStorage.removeItem(KEY);
-    if (localStorage.getItem(KEY) === "all") return ALL;
+    if (q === "basic") localStorage.setItem(KEY, "basic");
+    if (q === "default" || q === "all") localStorage.removeItem(KEY);
+    if (localStorage.getItem(KEY) === "basic") return BASIC;
   } catch {
     /* storage blocked: defaults */
   }

@@ -11,7 +11,7 @@ import { download, toMarkdownTable } from "../core/inventory";
 import { evaluatePyRequirements, parsePyRequirements } from "../core/pyreq";
 import { effectivePeriod, jumpTo, parity } from "../state/actions";
 import { buildVerification } from "../core/verification";
-import { TOOL_ID } from "../state/trace";
+import { sealExport, TOOL_ID } from "../state/trace";
 import { app, toast, useApp } from "../state/store";
 import { FileButton, Section } from "../ui/primitives";
 
@@ -167,7 +167,7 @@ export function ParitySection() {
               </tbody>
             </table>
           </div>
-          <button className="btn sm" style={{ marginTop: 8 }} onClick={() => { download(`requirements-vs-stamptrace-${a.fileName}.json`, JSON.stringify({ file: a.fileName, sha256: a.sha256, files: a.files, requirements_file: req.name, note: "informational comparison; no PASS/FAIL of record", rows }, null, 2), "application/json"); toast("Comparison exported"); }}>
+          <button className="btn sm" style={{ marginTop: 8 }} onClick={() => { download(`requirements-vs-stamptrace-${a.fileName}.json`, JSON.stringify(sealExport("lumen.pyreq-comparison/v1", { file: a.fileName, sha256: a.sha256, files: a.files, requirements_file: req.name, note: "informational comparison; no PASS/FAIL of record", rows }), null, 2), "application/json"); toast("Comparison exported"); }}>
             <Download size={14} /> JSON
           </button>
         </div>

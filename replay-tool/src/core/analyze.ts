@@ -21,7 +21,8 @@ import { sortedUnique } from "./parity";
 import { rosTimeToNs } from "./time";
 import type { Analysis, ClockStats, ContentArrays, TopicData } from "./types";
 
-export const LIBRARY = "@mcap/core 2.4.0 + @foxglove/rosmsg2-serialization 3.1.2";
+import { LIBRARY } from "./library";
+export { LIBRARY };
 
 export interface RecordingSource {
   name: string;

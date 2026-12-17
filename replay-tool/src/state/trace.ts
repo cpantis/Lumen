@@ -4,6 +4,9 @@
  * exactly the same image or report.
  */
 import { app } from "./store";
+import { LIBRARY } from "../core/library";
+import { seal, type Provenance } from "../core/provenance";
+import { sha256Hex } from "../core/sha256";
 import { AUTHOR } from "../ui/primitives";
 
 export { AUTHOR };
@@ -52,4 +55,33 @@ export function traceLine(): string {
   const t = trace();
   const cal = Object.keys(t.calibrations).length ? ` · calibrations: ${Object.entries(t.calibrations).map(([k, v]) => `${k}=${(v as { source: string }).source}`).join(", ")}` : "";
   return `${t.tool} · ${t.file} · SHA-256 ${t.sha256} · profile ${t.profile} (thresholds #${t.thresholds_hash})${cal} · speed ${t.speed_mps.toFixed(2)} m/s · ${t.generated_at}`;
+}
+
+/**
+ * Provenance of an artefact exported from the app: the same envelope as the CLI
+ * (`schema`, `provenance`, content `id`, UI-03), so a report from the app can be traced
+ * and compared like one from `npm run metrics`. The thresholds hash is the SHA-256 of the
+ * exact thresholds text in use (the CLI's `thresholds_sha256`).
+ */
+export function appProvenance(): Provenance {
+  const s = app.get();
+  return {
+    tool: "StampTrace app",
+    tool_version: APP_VERSION,
+    code_commit: GIT_COMMIT,
+    thresholds_sha256: sha256Hex(new TextEncoder().encode(s.thresholdsText)),
+    thresholds_file: "app (thresholds in use)",
+    runtime: typeof navigator !== "undefined" ? `browser ${navigator.userAgent}` : "browser",
+    core_libraries: LIBRARY,
+  };
+}
+
+/**
+ * Seals an app export like the CLI does. The trace (file, profile, calibrations, speed)
+ * goes in without its timestamp, which moves to `generated_at` (left out of the id), so
+ * the same recording, code and thresholds give the same id.
+ */
+export function sealExport<T extends Record<string, unknown>>(schema: string, body: T) {
+  const { generated_at, ...t } = trace();
+  return { ...seal(schema, appProvenance(), { ...body, trace: t }), generated_at };
 }
